@@ -93,6 +93,7 @@ let restartTimer = null;
 let audioUnlocked = false;
 let listenGen = 0;        // purani session ke callbacks ignore karne ke liye
 let errStreak = 0;        // baar-baar error par backoff
+let sessionWatchdog = null; // ataketi session ko force-end karne ke liye
 let history = []; // conversation: [{ role:'user'|'model', content }]
 
 /* ============================================================
@@ -227,13 +228,15 @@ const stt = (() => {
       }
       nativeLastPartial = "";
       try {
+        // ZAROORI: partialResults:true karne par plugin ka start() turant khaali
+        // resolve ho jaata hai (asli result event me aata hai) — isliye false.
+        // Ab start() aapke bolne ke baad final matches ke saath resolve hota hai.
         const res = await SpeechRecognition.start({
           language: "en-IN",
           maxResults: 1,
-          partialResults: true,
+          partialResults: false,
           popup: false,
         });
-        // Final matches mile to wahi, warna aakhri partial text
         const m = (res && res.matches && res.matches[0]) || nativeLastPartial || "";
         session.onFinal && session.onFinal(m);
       } catch (e) {
@@ -578,6 +581,7 @@ function listenOnce() {
     if (gen !== listenGen || settled) return; // purani/cancel ki gayi session -> ignore
     settled = true;
     listening = false;
+    clearTimeout(sessionWatchdog);
     fn(arg);
   };
 
@@ -590,6 +594,12 @@ function listenOnce() {
     onEnd: settle(() => handleSessionEnd()),
     onError: settle((e) => handleSessionError(e)),
   });
+
+  // Safety net: agar recognition 20s tak koi jawab na de to dobara shuru karo
+  clearTimeout(sessionWatchdog);
+  sessionWatchdog = setTimeout(() => {
+    if (gen === listenGen && listening) { listening = false; handleSessionEnd(); }
+  }, 20000);
 }
 
 function handleFinal(text) {
