@@ -55,11 +55,13 @@
         <label class="field">
           <span>Gemini Model</span>
           <select id="modelInput">
-            <option value="gemini-2.5-flash">gemini-2.5-flash (recommended)</option>
+            <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite (recommended)</option>
+            <option value="gemini-3.5-flash">gemini-3.5-flash</option>
+            <option value="gemini-3.5-pro">gemini-3.5-pro</option>
+            <option value="gemini-2.5-flash">gemini-2.5-flash</option>
             <option value="gemini-2.0-flash">gemini-2.0-flash</option>
-            <option value="gemini-2.5-pro">gemini-2.5-pro</option>
-            <option value="gemini-1.5-flash">gemini-1.5-flash</option>
           </select>
+          <small>Agar model error aaye toh "Models load" dabayein — aapki key ke saare available models aa jayenge.</small>
         </label>
 
         <label class="field">
@@ -79,9 +81,10 @@
         </label>
 
         <div class="test-box">
-          <button class="btn-secondary" id="testBtn">🔌 Gemini se test karein</button>
-          <span id="testResult"></span>
+          <button class="btn-secondary" id="loadModelsBtn">🔄 Models load</button>
+          <button class="btn-secondary" id="testBtn">🔌 Test karein</button>
         </div>
+        <span id="testResult"></span>
       </div>
       <div class="modal-foot">
         <button class="btn-secondary" id="clearBtn">Chat clear</button>

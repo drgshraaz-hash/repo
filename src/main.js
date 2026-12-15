@@ -14,19 +14,26 @@ const isNative = Capacitor.isNativePlatform();
 /* ---------------- Settings ---------------- */
 const DEFAULTS = {
   apiKey: "",
-  model: "gemini-2.5-flash",
+  model: "gemini-3.5-flash-lite",
   wakeWord: "hey nova",
   name: "Nova",
   tts: true,
 };
+
+// Purane (ab band) model naam -> naye working model par migrate kar do
+const LEGACY_MODELS = ["gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash", "gemini-2.0-flash-lite", "gemini-1.5-flash", "gemini-1.5-pro"];
+
 let settings = loadSettings();
 
 function loadSettings() {
+  let s;
   try {
-    return { ...DEFAULTS, ...JSON.parse(localStorage.getItem("nova.settings") || "{}") };
+    s = { ...DEFAULTS, ...JSON.parse(localStorage.getItem("nova.settings") || "{}") };
   } catch {
-    return { ...DEFAULTS };
+    s = { ...DEFAULTS };
   }
+  if (LEGACY_MODELS.includes(s.model)) s.model = DEFAULTS.model;
+  return s;
 }
 function persistSettings() {
   localStorage.setItem("nova.settings", JSON.stringify(settings));
@@ -51,6 +58,7 @@ const wakeInput = $("wakeInput");
 const nameInput = $("nameInput");
 const ttsInput = $("ttsInput");
 const testBtn = $("testBtn");
+const loadModelsBtn = $("loadModelsBtn");
 const testResult = $("testResult");
 
 /* ---------------- State ---------------- */
@@ -261,7 +269,15 @@ function speak(text, cb) {
 /* ============================================================
    Gemini brain
    ============================================================ */
-async function geminiCall(cfg, userText, historyArr) {
+const GEMINI_FALLBACKS = ["gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-3.5-pro", "gemini-2.5-flash", "gemini-2.0-flash"];
+
+function isModelUnavailable(err) {
+  const m = (err && err.message) || "";
+  if (/API key|permission|billing|quota|exceeded/i.test(m)) return false;
+  return /no longer available|not found|not supported|does not exist|deprecated|update your code|404/i.test(m);
+}
+
+async function geminiCallOnce(cfg, userText, historyArr) {
   const url =
     "https://generativelanguage.googleapis.com/v1beta/models/" +
     encodeURIComponent(cfg.model) +
@@ -299,6 +315,37 @@ async function geminiCall(cfg, userText, historyArr) {
   const text = (data.candidates?.[0]?.content?.parts || []).map((p) => p.text || "").join("").trim();
   if (!text) throw new Error("Gemini se khaali jawab aaya");
   return text;
+}
+
+// Agar chuna hua model band ho gaya ho toh apne aap dusra model try karta hai
+async function geminiCall(cfg, userText, historyArr) {
+  const list = [cfg.model, ...GEMINI_FALLBACKS.filter((m) => m !== cfg.model)];
+  let lastErr = null;
+  for (const model of list) {
+    try {
+      return await geminiCallOnce({ ...cfg, model }, userText, historyArr);
+    } catch (e) {
+      lastErr = e;
+      if (!isModelUnavailable(e)) throw e; // key/quota problem -> yahin ruk jao
+    }
+  }
+  throw lastErr;
+}
+
+// User ki key se available models laao (settings ke "Models load" button ke liye)
+async function listModels(apiKey) {
+  const res = await fetch(
+    "https://generativelanguage.googleapis.com/v1beta/models?pageSize=200&key=" + encodeURIComponent(apiKey)
+  );
+  if (!res.ok) {
+    let msg = "HTTP " + res.status;
+    try { const j = await res.json(); msg = (j.error && j.error.message) || msg; } catch {}
+    throw new Error(msg);
+  }
+  const data = await res.json();
+  return (data.models || [])
+    .filter((m) => (m.supportedGenerationMethods || []).includes("generateContent"))
+    .map((m) => m.name.replace(/^models\//, ""));
 }
 
 async function getReply(text) {
@@ -611,6 +658,33 @@ testBtn.addEventListener("click", async () => {
   try {
     const reply = await geminiCall({ apiKey: key, model }, "Ek line me apna intro do.", []);
     testResult.textContent = "✓ Connected! Gemini: " + reply.slice(0, 60);
+    testResult.className = "ok";
+  } catch (e) {
+    testResult.textContent = "✕ " + e.message;
+    testResult.className = "err";
+  }
+});
+
+loadModelsBtn.addEventListener("click", async () => {
+  const key = apiKeyInput.value.trim();
+  if (!key) { testResult.textContent = "Pehle key daalein"; testResult.className = "err"; return; }
+  testResult.textContent = "Models load ho rahe hain…";
+  testResult.className = "";
+  try {
+    const models = await listModels(key);
+    if (!models.length) { testResult.textContent = "✕ Koi model nahi mila"; testResult.className = "err"; return; }
+    // Sabse accha (recommended) model sabse upar rakho
+    models.sort((a, b) => (b.includes("3.5") - a.includes("3.5")) || a.localeCompare(b));
+    const current = modelInput.value;
+    modelInput.innerHTML = "";
+    for (const m of models) {
+      const opt = document.createElement("option");
+      opt.value = m;
+      opt.textContent = m;
+      modelInput.appendChild(opt);
+    }
+    modelInput.value = models.includes(current) ? current : models[0];
+    testResult.textContent = "✓ " + models.length + " models mile";
     testResult.className = "ok";
   } catch (e) {
     testResult.textContent = "✕ " + e.message;
