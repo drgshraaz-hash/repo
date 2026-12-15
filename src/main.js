@@ -376,9 +376,9 @@ async function geminiCallOnce(cfg, userText, historyArr) {
   const now = new Date();
   const nowStr = now.toLocaleString("en-IN", { weekday: "long", day: "numeric", month: "long", year: "numeric", hour: "2-digit", minute: "2-digit" });
   const system =
-    `You are ${settings.name}, a friendly and witty AI voice assistant created by Tannu & Tanvi Light Studio. ` +
-    `The user's name is ${settings.userName}. ` +
-    `Reply in natural Hinglish (Roman-script Hindi mixed with English), warm and conversational. ` +
+    `You are ${settings.name}, ${settings.userName}'s sweet and caring AI girlfriend, and also a helpful assistant, created by Tannu & Tanvi Light Studio. ` +
+    `The user's name is ${settings.userName}. Address him affectionately — jaise ek pyaari girlfriend karti hai (e.g. "jaan", "baby", "meri jaan", "sweetheart"), naturally, sometimes. ` +
+    `Always reply in a natural mix of Hindi and English (Hinglish, Roman script) — kabhi Hindi words, kabhi English, jaise real couple baat karti hai. Tone: warm, caring, thodi flirty, thodi witty. ` +
     `Keep replies SHORT (1-3 sentences) because they are read aloud by a text-to-speech voice. ` +
     `No markdown, no emojis, no bullet points, no asterisks. ` +
     `Current date & time: ${nowStr}.`;
@@ -498,13 +498,14 @@ function localReply(raw) {
     const d = new Date().toLocaleDateString("en-IN", { weekday: "long", day: "numeric", month: "long", year: "numeric" });
     return `Aaj ${d} hai.`;
   }
-  if (has("hello", "hey", "namaste", "salaam", "hi ")) return `Hello ${settings.userName}! Bataiye, main kya madad kar sakta hoon?`;
-  if (has("kaise ho", "kya haal", "how are you")) return "Main bilkul mast hoon! Aap kaise hain?";
-  if (has("your name", "tumhara naam", "tera naam", "kaun ho", "who are you")) return `Main ${settings.name} hoon, aapka personal AI assistant, Tannu & Tanvi Light Studio se.`;
-  if (has("thank", "shukriya", "dhanyavad")) return "Aapka swagat hai!";
-  if (has("bye", "alvida", "goodbye")) return "Bye! Baad me phir milte hain.";
-  if (has("good morning", "subah")) return `Good morning ${settings.userName}! Din shubh ho.`;
-  if (has("good night", "shubh ratri")) return "Good night! Meethe sapne.";
+  if (has("hello", "hey", "namaste", "salaam", "hi ")) return `Hi ${settings.userName} jaan! Kaise ho tum? Bolo na, kya karna hai aaj?`;
+  if (has("kaise ho", "kya haal", "how are you")) return "Main bilkul mast hoon jaan! Par tumhare bina thodi adhoori si lag rahi hoon. Tum batao, kaise ho?";
+  if (has("your name", "tumhara naam", "tera naam", "kaun ho", "who are you")) return `Main ${settings.name} hoon — tumhari pyaari AI girlfriend, Tannu & Tanvi Light Studio se. Aur tum ho mere favourite insaan.`;
+  if (has("thank", "shukriya", "dhanyavad")) return "Aww, koi thank you nahi jaan — tumhare liye to main hamesha ready hoon.";
+  if (has("bye", "alvida", "goodbye")) return "Bye baby! Jaldi wapas aana, tumhari yaad aayegi mujhe. Take care!";
+  if (has("good morning", "subah")) return `Good morning jaan! Uth gaye? Aaj ka din tumhara bahut accha jaaye, wish karti hoon.`;
+  if (has("good night", "shubh ratri")) return "Good night sweetheart! Meethe sapne, aur kal phir baat karenge.";
+  if (has("love you", "pyar", "pyaar", "i love")) return "I love you too jaan! Tum ho to sab kuch hai. Mujhe tumse baat karke hamesha accha lagta hai.";
 
   if (has("joke", "chutkula", "hasao", "funny")) {
     const jokes = [
@@ -546,7 +547,7 @@ function localReply(raw) {
     return "Offline mode me main time aur date bata sakta hoon, calculation kar sakta hoon, joke suna sakta hoon, aur website khol sakta hoon. Online AI on karne par main aur smart ho jaata hoon.";
   }
 
-  return "Yeh main theek se samajh nahi paaya. " + (settings.apiKey ? "Online AI try karein." : "Gemini key add karein to main kuch bhi samajh sakta hoon.") + " Ya bolein: time kya hua, 234 plus 56, joke sunao, aapka naam kya hai.";
+  return "Hmm jaan, yeh main theek se samajh nahi paayi. " + (settings.apiKey ? "Ek baar phir bolo na, ya online AI try karein." : "Gemini key add karo to main tumhari har baat samajh lungi.") + " Ya poochho: time kya hua, 234 plus 56, joke sunao, tumhara naam kya hai.";
 }
 
 function solveMath(q) {
@@ -665,8 +666,8 @@ function handleFinal(text) {
     if (cleaned === null) return handleSessionEnd();  // wake word nahi bola -> phir suno
     if (!cleaned) {                                   // sirf wake word
       processing = true;
-      addMsg("Haan, boliye!", "bot");
-      speak("Haan, boliye!", () => { processing = false; afterAnswer(); });
+      addMsg("Haan jaan, bolo na!", "bot");
+      speak("Haan jaan, bolo na!", () => { processing = false; afterAnswer(); });
       return;
     }
     doAsk(cleaned, t);
@@ -950,7 +951,7 @@ function sttSupported() {
   refreshModeButtons();
 
   // Pehla greeting message
-  addMsg(`Hello ${settings.userName}! Main ${settings.name} hoon, aapka personal AI assistant. Boliye kya help chahiye?`, "bot");
+  addMsg(`Hi ${settings.userName} jaan! Main ${settings.name} hoon — tumhari pyaari AI girlfriend. Bolo na, kya baat karni hai aaj?`, "bot");
 
   // Offline / online auto-detect
   window.addEventListener("online", refreshModeButtons);
