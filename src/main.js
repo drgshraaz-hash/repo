@@ -15,6 +15,7 @@ const isNative = Capacitor.isNativePlatform();
 const DreamBackground = isNative ? registerPlugin("DreamBackground") : null;
 const DreamTorch = isNative ? registerPlugin("DreamTorch") : null;   // flashlight
 const DreamPhone = isNative ? registerPlugin("DreamPhone") : null;   // naam se call
+const DreamControl = isNative ? registerPlugin("DreamControl") : null; // phone control (chrome/settings/apps)
 
 /* ---------------- Memory (DREAM ka brain) ----------------
    Sari yaadein phone me (localStorage) save hoti hain, taaki app band
@@ -107,7 +108,6 @@ const orb = $("orb");
 const orbWrap = $("orbWrap");
 const orbLabel = $("orbLabel");
 const statusEl = $("status");
-const chat = $("chat");
 const wave = $("wave");
 const cancelBtn = $("cancelBtn");
 const pillDot = $("pillDot");
@@ -189,19 +189,6 @@ function similarText(a, b) {
   let inter = 0;
   for (const w of wa) if (wb.has(w)) inter++;
   return inter / Math.max(wa.length, wb.size) >= 0.7;
-}
-function addMsg(text, who, id) {
-  const div = document.createElement("div");
-  div.className = "msg " + who;
-  if (id) div.id = id;
-  if (who === "bot") {
-    div.innerHTML = '<div class="who">' + escapeHtml(settings.name) + "</div>" + escapeHtml(text);
-  } else {
-    div.textContent = text;
-  }
-  chat.appendChild(div);
-  chat.scrollTop = chat.scrollHeight;
-  return div;
 }
 function showWarn(msg) { warnEl.innerHTML = msg; warnEl.style.display = "block"; }
 function hideWarn() { warnEl.style.display = "none"; }
@@ -712,7 +699,7 @@ async function makeCall(name) {
     try {
       const r = await DreamPhone.call({ name });
       if (!r || !r.found) {
-        addMsg(`"${name}" contacts me nahi mila jaan. Naam saaf bolein, ya seedha number bolein.`, "bot");
+        showWarn(`"${escapeHtml(name)}" contacts me nahi mila. Naam saaf bolein, ya seedha number bolein.`);
       }
     } catch (e) {
       const m = String((e && (e.message || e.error)) || e);
@@ -804,10 +791,10 @@ function localReply(raw) {
   if (has("battery", "charge")) return "Battery ki jankari ke liye notification bar dekhein — main abhi offline mode me hoon.";
 
   if (has("help", "madad", "kya kar sakte", "features")) {
-    return "Main tumhare liye YouTube khol sakti hoon, “yeh gaana bajao” bolo to seedha gaana baja bhi sakti hoon, Google par kuch bhi search kar sakti hoon, aur WhatsApp, Instagram, Maps jaisi apps khol sakti hoon. “Flashlight on karo” bolne par torch jala deti hoon, aur “Rahul ko call karo” bolne par contact me dhoondh kar call laga deti hoon. Jo bolo “yaad rakho …” wo main hamesha yaad rakhti hoon. Time, date aur calculation bhi bata deti hoon. Online AI on karne par main aur bhi smart ho jaati hoon.";
+    return "Main tumhare liye bahut kuch kar sakti hoon jaan. “Chrome me instagram.com kholo” bolne par main Chrome me website khol deti hoon. “Flight mode laga do”, “wifi settings kholo”, “bluetooth on karo” bolne par sahi settings screen khol deti hoon. “YouTube kholo”, “gaana bajao”, “Google par kuch search karo” bhi kar sakti hoon, aur WhatsApp, Instagram, Maps jaisi apps khol sakti hoon. “Flashlight on karo” bolne par torch jala deti hoon, aur “Rahul ko call karo” bolne par contact me dhoondh kar call laga deti hoon. Jo bolo “yaad rakho …” wo main hamesha yaad rakhti hoon. Time, date aur calculation bhi bata deti hoon. Online AI on karne par main aur bhi smart ho jaati hoon.";
   }
 
-  return "Hmm jaan, yeh main theek se samajh nahi paayi. " + (settings.apiKey ? "Ek baar phir bolo na, ya online AI try karein." : "Gemini key add karo to main tumhari har baat samajh lungi.") + " Ya poochho: time kya hua, 234 plus 56, joke sunao, youtube kholo, gaana bajao.";
+  return "Hmm jaan, yeh main theek se samajh nahi paayi. " + (settings.apiKey ? "Ek baar phir bolo na, ya online AI try karein." : "Gemini key add karo to main tumhari har baat samajh lungi.") + " Ya poochho: time kya hua, 234 plus 56, joke sunao, chrome me google.com kholo, flight mode laga do.";
 }
 
 function solveMath(q) {
@@ -840,6 +827,82 @@ function openUrl(url) {
   }
   try { window.open(url, "_blank", "noopener"); }
   catch { try { location.href = url; } catch {} }
+}
+
+/* ---------------- Phone control (Chrome / settings / apps) ----------------
+   DreamControl plugin ke JS wrappers. Ye DREAM ko asli phone chalane ki
+   power dete hain. APK (native) par native plugin chalta hai; website par
+   fallback browser behaviour. */
+const APP_PKGS = {
+  youtube: "com.google.android.youtube",
+  "you tube": "com.google.android.youtube",
+  yt: "com.google.android.youtube",
+  whatsapp: "com.whatsapp",
+  "whats app": "com.whatsapp",
+  wa: "com.whatsapp",
+  instagram: "com.instagram.android",
+  insta: "com.instagram.android",
+  ig: "com.instagram.android",
+  facebook: "com.facebook.katana",
+  fb: "com.facebook.katana",
+  gmail: "com.google.android.gm",
+  mail: "com.google.android.gm",
+  maps: "com.google.android.apps.maps",
+  naksha: "com.google.android.apps.maps",
+  map: "com.google.android.apps.maps",
+  playstore: "com.android.vending",
+  "play store": "com.android.vending",
+  spotify: "com.spotify.music",
+  chrome: "com.android.chrome",
+};
+
+// "google.com" ya "instagram" jaisa term -> valid URL
+function toUrl(term) {
+  const t = String(term || "").trim().replace(/^(https?:\/\/)?/i, "");
+  if (!t) return "";
+  // Domain jaisa lagta hai (dot hai, space nahi)
+  if (/^[\w-]+(\.[\w-]+)+/.test(t) && !/\s/.test(t)) return "https://" + t;
+  // Warna Google par le jao
+  return "https://www.google.com/search?q=" + encodeURIComponent(t);
+}
+
+async function openInChrome(term) {
+  const url = term.includes("://") ? term : toUrl(term);
+  if (!url) return false;
+  if (isNative && DreamControl) {
+    try { await DreamControl.openInChrome({ url }); return true; }
+    catch (e) {
+      showWarn("Chrome me nahi khol payi: " + escapeHtml(String((e && e.message) || e)));
+      return false;
+    }
+  }
+  openUrl(url);
+  return true;
+}
+
+async function openSettingsPanel(panel) {
+  if (isNative && DreamControl) {
+    try { await DreamControl.openSettings({ panel: panel || "main" }); return true; }
+    catch (e) {
+      showWarn("Settings nahi khol payi: " + escapeHtml(String((e && e.message) || e)));
+      return false;
+    }
+  }
+  showWarn("Ye setting sirf Android app (APK) me khulti hai.");
+  return false;
+}
+
+async function launchApp(pkg) {
+  if (isNative && DreamControl) {
+    try {
+      const r = await DreamControl.openApp({ pkg });
+      return !!(r && r.found);
+    } catch (e) {
+      showWarn("App nahi khol payi: " + escapeHtml(String((e && e.message) || e)));
+      return false;
+    }
+  }
+  return false;
 }
 
 /* ============================================================
@@ -1026,6 +1089,36 @@ function runCommand(raw) {
     }
   }
 
+  // 0c) Chrome / browser me website kholo
+  if (has("chrome", "browser", "brauzar")) {
+    const term = cleanQuery(raw);
+    if (term) { openInChrome(term); return `Chrome me "${term}" khol rahi hoon jaan…`; }
+    openInChrome("https://www.google.com");
+    return "Chrome khol rahi hoon jaan…";
+  }
+
+  // 0d) Settings panel (flight mode / wifi / bluetooth ...)
+  const isToggle = /(khol|open|setting|laga|lagao|\bon\b|\boff\b|band|bujha|chalu|jala|enable|disable|badal|change)/i.test(q);
+  if (isToggle && has("flight mode", "flight mod", "airplane", "aeroplane", "air plane", "फ्लाइट", "हवाई मोड")) {
+    openSettingsPanel("airplane");
+    return "Flight mode ki setting khol rahi hoon jaan — wahan se on kar lein.";
+  }
+  if (isToggle && has("hotspot", "hot spot", "tethering")) { openSettingsPanel("network"); return "Network / hotspot settings khol rahi hoon…"; }
+  if (isToggle && has("wifi", "wi-fi", "वाईफाई", "वाई-फाई")) { openSettingsPanel("wifi"); return "WiFi settings khol rahi hoon…"; }
+  if (isToggle && has("bluetooth", "ब्लूटूथ")) { openSettingsPanel("bluetooth"); return "Bluetooth settings khol rahi hoon…"; }
+  if (isToggle && has("gps", "location", "लोकेशन")) { openSettingsPanel("location"); return "Location settings khol rahi hoon…"; }
+  if (isToggle && has("setting", "settings", "सेटिंग")) { openSettingsPanel("main"); return "Settings khol rahi hoon jaan…"; }
+
+  // 0e) Installed app kholo ("whatsapp app kholo")
+  if (has("app") && action) {
+    const nm = cleanQuery(raw).replace(/\bapp\b/gi, " ").replace(/\s+/g, " ").trim().toLowerCase();
+    const pkg = APP_PKGS[nm];
+    if (pkg) {
+      launchApp(pkg).then((ok) => { if (!ok) openUrl(SITE_URLS[nm] || toUrl(nm)); });
+      return capSite(nm) + " khol rahi hoon jaan…";
+    }
+  }
+
   // 1) Music / gaana / song (+ naam) -> seedha bajao
   if (has("music", "gaana", "gana", "song", "sangeet")) {
     const term = cleanQuery(raw);
@@ -1093,12 +1186,10 @@ function stripWakeWord(text) {
   return null;
 }
 
-async function doAsk(spokenText, displayText) {
+async function doAsk(spokenText) {
   processing = true;
   setThinkingUi();
-  addMsg(displayText, "user");
   const reply = await getReply(spokenText);
-  addMsg(reply, "bot");
   speak(reply, () => { processing = false; afterAnswer(); });
 }
 
@@ -1170,15 +1261,14 @@ function handleFinal(text) {
     if (cleaned === null) return handleSessionEnd();  // wake word nahi bola -> phir suno
     if (!cleaned) {                                   // sirf wake word
       processing = true;
-      addMsg("Haan jaan, bolo na!", "bot");
       speak("Haan jaan, bolo na!", () => { processing = false; afterAnswer(); });
       return;
     }
     lastUserText = cleaned; lastUserAt = now;
-    doAsk(cleaned, t);
+    doAsk(cleaned);
   } else {
     lastUserText = t; lastUserAt = now;
-    doAsk(t, t);
+    doAsk(t);
   }
 }
 
@@ -1288,10 +1378,7 @@ sleepBtn.addEventListener("click", () => {
 
 // Music player band karne ka button
 if ($("mpClose")) {
-  $("mpClose").addEventListener("click", () => {
-    musicClose();
-    addMsg("Gaana band kar diya.", "bot");
-  });
+  $("mpClose").addEventListener("click", () => musicClose());
 }
 
 function updateWakeBtn() {
@@ -1345,9 +1432,9 @@ if (onlineBtn) {
     settings.mode = "online";
     persistSettings();
     refreshModeButtons();
-    addMsg(settings.apiKey
-      ? "Online AI on kar diya — ab main Gemini se smart jawab dunga."
-      : "Online AI on hai, lekin Gemini key add nahi ki. ⚙️ Settings me key daalein, warna offline brain hi chalega.", "bot");
+    if (!settings.apiKey) {
+      showWarn("Online AI ke liye ⚙️ Settings me apni Gemini key daalein. Tab tak offline brain chalega.");
+    }
   });
 }
 
@@ -1386,7 +1473,7 @@ if (memClearBtn) {
   memClearBtn.addEventListener("click", () => {
     forgetAll();
     refreshMemoryList();
-    addMsg("Theek hai jaan, maine apni memory saaf kar di.", "bot");
+    speak("Theek hai jaan, maine apni memory saaf kar di.");
   });
 }
 
@@ -1410,12 +1497,6 @@ $("saveSettings").addEventListener("click", () => {
   applyIdentity();
   if (wakeMode) setWaitingUi(); else setIdleUi();
   closeSettings();
-});
-
-$("clearBtn").addEventListener("click", () => {
-  chat.innerHTML = "";
-  history = [];
-  addMsg("Chat clear ho gayi. Boliye kya help chahiye?", "bot");
 });
 
 testBtn.addEventListener("click", async () => {
@@ -1524,9 +1605,6 @@ function sttSupported() {
   // Phone ki available awaazein pehle se load kar lo — taaki auto mode me
   // turant Hindi/Indian ladki ki awaaz (girlfriend voice) chuni ja sake
   if (isNative) { try { loadVoices(); } catch {} }
-
-  // Pehla greeting message
-  addMsg(`Hi ${settings.userName} jaan! Main ${settings.name} hoon — tumhari pyaari AI girlfriend. Bolo na, kya baat karni hai aaj?`, "bot");
 
   // Offline / online auto-detect
   window.addEventListener("online", refreshModeButtons);
