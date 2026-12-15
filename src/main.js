@@ -11,8 +11,50 @@ import { TextToSpeech } from "@capacitor-community/text-to-speech";
    ============================================================ */
 
 const isNative = Capacitor.isNativePlatform();
-// Native (APK) me app ka apna background service plugin
+// Native (APK) me app ke apne plugins
 const DreamBackground = isNative ? registerPlugin("DreamBackground") : null;
+const DreamTorch = isNative ? registerPlugin("DreamTorch") : null;   // flashlight
+const DreamPhone = isNative ? registerPlugin("DreamPhone") : null;   // naam se call
+
+/* ---------------- Memory (DREAM ka brain) ----------------
+   Sari yaadein phone me (localStorage) save hoti hain, taaki app band
+   karne ke baad bhi DREAM sab yaad rakhe. */
+const MEMORY_KEY = "dream.memory";
+const HISTORY_KEY = "dream.history";
+let memory = loadMemory();
+
+function loadMemory() {
+  try {
+    const m = JSON.parse(localStorage.getItem(MEMORY_KEY) || "{}") || {};
+    if (!Array.isArray(m.facts)) m.facts = [];
+    return m;
+  } catch {
+    return { facts: [] };
+  }
+}
+function saveMemory() { try { localStorage.setItem(MEMORY_KEY, JSON.stringify(memory)); } catch {} }
+
+function rememberFact(text) {
+  const f = String(text || "").trim();
+  if (!f) return false;
+  if (!memory.facts.includes(f)) memory.facts.push(f);
+  if (memory.facts.length > 120) memory.facts = memory.facts.slice(-120);
+  saveMemory();
+  return true;
+}
+function forgetAll() { memory.facts = []; saveMemory(); }
+function memoryText() {
+  const f = memory.facts || [];
+  if (!f.length) return "";
+  return f.map((x) => "- " + x).join("\n");
+}
+function loadHistory() {
+  try {
+    const h = JSON.parse(localStorage.getItem(HISTORY_KEY) || "[]");
+    return Array.isArray(h) ? h.slice(-20) : [];
+  } catch { return []; }
+}
+function persistHistory() { try { localStorage.setItem(HISTORY_KEY, JSON.stringify(history.slice(-20))); } catch {} }
 
 /* ---------------- Settings ---------------- */
 const DEFAULTS = {
@@ -75,11 +117,8 @@ const wakeBtn = $("wakeBtn");
 const muteBtn = $("muteBtn");
 const sleepBtn = $("sleepBtn");
 const onlineBtn = $("onlineBtn");
-const offlineBtn = $("offlineBtn");
-const phoneBtn = $("phoneBtn");
 const settingsBtn = $("settingsBtn");
 const warnEl = $("warn");
-const phoneModal = $("phoneModal");
 const settingsModal = $("settingsModal");
 const userNameInput = $("userNameInput");
 const apiKeyInput = $("apiKeyInput");
@@ -96,6 +135,8 @@ const musicPlayer = $("musicPlayer");
 const mpVideo = $("mpVideo");
 const mpTitle = $("mpTitle");
 const mpSub = $("mpSub");
+const memList = $("memList");
+const memClearBtn = $("memClearBtn");
 
 /* ---------------- State ---------------- */
 let wakeMode = false;     // wake word zaroori hai? (chip se toggle)
@@ -108,7 +149,7 @@ let audioUnlocked = false;
 let listenGen = 0;        // purani session ke callbacks ignore karne ke liye
 let errStreak = 0;        // baar-baar error par backoff
 let sessionWatchdog = null; // ataketi session ko force-end karne ke liye
-let history = []; // conversation: [{ role:'user'|'model', content }]
+let history = loadHistory(); // conversation: [{ role:'user'|'model', content }] (persist)
 
 /* ============================================================
    UI helpers
@@ -189,8 +230,7 @@ function setThinkingUi() {
 }
 
 function refreshModeButtons() {
-  onlineBtn.classList.toggle("active", settings.mode === "online");
-  offlineBtn.classList.toggle("active", settings.mode === "offline");
+  if (onlineBtn) onlineBtn.classList.toggle("active", settings.mode === "online");
   if (!listening && !processing) setPill(navigator.onLine ? "ready" : "off", modeLabel());
 }
 
@@ -479,13 +519,16 @@ async function geminiCallOnce(cfg, userText, historyArr) {
 
   const now = new Date();
   const nowStr = now.toLocaleString("en-IN", { weekday: "long", day: "numeric", month: "long", year: "numeric", hour: "2-digit", minute: "2-digit" });
+  const memTxt = memoryText();
   const system =
     `You are ${settings.name}, ${settings.userName}'s sweet and caring AI girlfriend, and also a helpful assistant, created by Tannu & Tanvi Light Studio. ` +
-    `The user's name is ${settings.userName}. Address him affectionately — jaise ek pyaari girlfriend karti hai (e.g. "jaan", "baby", "meri jaan", "sweetheart"), naturally, sometimes. ` +
+    `The user's name is ${settings.userName}. You recognise this voice as your owner ${settings.userName} (the owner of this phone) — talk to him personally. ` +
+    `Address him affectionately — jaise ek pyaari girlfriend karti hai (e.g. "jaan", "baby", "meri jaan", "sweetheart"), naturally, sometimes. ` +
     `Always reply in a natural mix of Hindi and English (Hinglish, Roman script) — kabhi Hindi words, kabhi English, jaise real couple baat karti hai. Tone: warm, caring, thodi flirty, thodi witty. ` +
     `Keep replies SHORT (1-3 sentences) because they are read aloud by a text-to-speech voice. ` +
     `No markdown, no emojis, no bullet points, no asterisks. ` +
-    `Current date & time: ${nowStr}.`;
+    `Current date & time: ${nowStr}.` +
+    (memTxt ? `\n\nYOUR LONG-TERM MEMORY (ye baatein ${settings.userName} ne tumhe yaad rakhne ko bola hai — inhe use karo aur bhoolo mat):\n${memTxt}` : "");
 
   const contents = (historyArr || []).slice(-10).map((m) => ({ role: m.role, parts: [{ text: m.content }] }));
   contents.push({ role: "user", parts: [{ text: userText }] });
@@ -570,13 +613,114 @@ function wantOffline() {
   return settings.mode === "offline" || !navigator.onLine;
 }
 
+/* ============================================================
+   Memory commands — DREAM ka brain (yaad rakhna / bhoolna / naam)
+   ============================================================ */
+function memoryCommand(raw) {
+  const q = raw.toLowerCase().trim();
+
+  // "mera naam kya hai?"
+  if (/(mera naam kya|my name\b|tum mujhe kya bulati|mujhe kya bulati|mera naam bata)/i.test(q)) {
+    return `Tumhara naam ${settings.userName} hai jaan — ye mujhe hamesha yaad rehta hai.`;
+  }
+  // "mera naam Rahul hai" -> naam set karo
+  const nm = raw.match(/^\s*(?:mera naam|my name is)\s+([^\s?।.!]+(?:\s+[^\s?।.!]+){0,2})\s*(?:hai|hoon|hu|is)?\s*[.?!]?\s*$/i);
+  if (nm && !/^(kya|kaun|what|kaise|batao|bata|kya\b)/i.test(nm[1].trim())) {
+    const newName = nm[1].trim().replace(/\s+(hai|hoon|hu|is)$/i, "");
+    settings.userName = newName;
+    persistSettings();
+    applyIdentity();
+    rememberFact("User ka naam " + newName + " hai");
+    return `Theek hai ${newName}, ab se main tumhe ${newName} hi bulaungi. Yaad rakh liya!`;
+  }
+
+  // "yaad rakho ..." -> memory me save
+  const rem = raw.match(/^\s*(?:yaad rakho|yaad rakhna|yaad rakh lo|remember|note kar lo|note karo|note kar)\s*[:\-]?\s*(.+)$/i);
+  if (rem) {
+    const f = rem[1].trim();
+    rememberFact(f);
+    return `Theek hai jaan, maine yaad rakh liya: ${f}`;
+  }
+
+  // "tumhe kya yaad hai?"
+  if (/(kya yaad hai|tumhe kya yaad|tujhe kya yaad|kya remember|meri memory|yaad hai tumhe|kya kya yaad)/i.test(q)) {
+    const f = memory.facts || [];
+    if (!f.length) return "Abhi tak tumne mujhe kuch khaas yaad karne ko nahi bola jaan. Bolo “yaad rakho …” aur main yaad rakh lungi.";
+    return "Mujhe ye yaad hai jaan: " + f.slice(-8).join(", ") + ".";
+  }
+
+  // "sab bhool jao"
+  if (/(sab bhool|memory clear|bhool jao|forget everything|clear memory|sab bhula)/i.test(q)) {
+    forgetAll();
+    return "Theek hai jaan, maine sab bhool diya. Ab nayi yaadein banayenge.";
+  }
+
+  return null;
+}
+
+/* ---------------- Flashlight (torch) ---------------- */
+async function setTorch(enable) {
+  if (isNative && DreamTorch) {
+    try {
+      const r = await DreamTorch.set({ enable });
+      return !!(r && r.on);
+    } catch (e) {
+      showWarn("Flashlight error: " + escapeHtml(String((e && e.message) || e)));
+      return false;
+    }
+  }
+  showWarn("Flashlight sirf Android app (APK) me chalti hai.");
+  return false;
+}
+
+/* ---------------- Naam se call ---------------- */
+const CALL_FILLER = /\b(call|caal|dial|karo|kar|kijiye|kro|do|de|ko|phone|lagao|laga|lagado|milao|mila|par|pe|on|open|kholo|please|jaan|mujhe|zara|jara|abhi|the|to)\b/gi;
+function callName(raw) { return raw.replace(CALL_FILLER, " ").replace(/\s+/g, " ").trim(); }
+
+async function makeCall(name) {
+  // Agar seedha number bola gaya ("call 98765...") to dialer me daal do
+  const digits = String(name || "").replace(/[^\d+]/g, "");
+  if (digits.replace(/[^\d]/g, "").length >= 6) {
+    openUrl("tel:" + digits);
+    return;
+  }
+  if (isNative && DreamPhone) {
+    try {
+      const r = await DreamPhone.call({ name });
+      if (!r || !r.found) {
+        addMsg(`"${name}" contacts me nahi mila jaan. Naam saaf bolein, ya seedha number bolein.`, "bot");
+      }
+    } catch (e) {
+      const m = String((e && (e.message || e.error)) || e);
+      if (/permission/i.test(m)) {
+        showWarn("Call ke liye <b>Contacts</b> aur <b>Phone</b> permission chahiye. Settings → Apps → DREAM → Permissions → Allow karein.");
+      } else {
+        showWarn("Call nahi laga: " + escapeHtml(m));
+      }
+    }
+    return;
+  }
+  openUrl("tel:" + encodeURIComponent(name));
+}
+
 async function getReply(text) {
+  // 0) Sabse pehle memory/brain commands
+  const mem = memoryCommand(text);
+  if (mem !== null) {
+    history.push({ role: "user", content: text });
+    history.push({ role: "model", content: mem });
+    if (history.length > 20) history = history.slice(-20);
+    persistHistory();
+    return mem;
+  }
+
   // Pehle device/website command try karo — ye online aur offline dono me chalti hai
   const cmd = runCommand(text);
   if (cmd !== null) {
     history.push({ role: "user", content: text });
     history.push({ role: "model", content: cmd });
     if (history.length > 20) history = history.slice(-20);
+    persistHistory();
     return cmd;
   }
 
@@ -586,6 +730,7 @@ async function getReply(text) {
       history.push({ role: "user", content: text });
       history.push({ role: "model", content: r });
       if (history.length > 20) history = history.slice(-20);
+      persistHistory();
       return r;
     } catch (e) {
       console.warn("Gemini error:", e);
@@ -635,7 +780,7 @@ function localReply(raw) {
   if (has("battery", "charge")) return "Battery ki jankari ke liye notification bar dekhein — main abhi offline mode me hoon.";
 
   if (has("help", "madad", "kya kar sakte", "features")) {
-    return "Main tumhare liye YouTube khol sakti hoon, “yeh gaana bajao” bolo to seedha gaana baja bhi sakti hoon, Google par kuch bhi search kar sakti hoon, aur WhatsApp, Instagram, Maps jaisi apps khol sakti hoon. Time, date aur calculation bhi bata deti hoon. Online AI on karne par main aur bhi smart ho jaati hoon.";
+    return "Main tumhare liye YouTube khol sakti hoon, “yeh gaana bajao” bolo to seedha gaana baja bhi sakti hoon, Google par kuch bhi search kar sakti hoon, aur WhatsApp, Instagram, Maps jaisi apps khol sakti hoon. “Flashlight on karo” bolne par torch jala deti hoon, aur “Rahul ko call karo” bolne par contact me dhoondh kar call laga deti hoon. Jo bolo “yaad rakho …” wo main hamesha yaad rakhti hoon. Time, date aur calculation bhi bata deti hoon. Online AI on karne par main aur bhi smart ho jaati hoon.";
   }
 
   return "Hmm jaan, yeh main theek se samajh nahi paayi. " + (settings.apiKey ? "Ek baar phir bolo na, ya online AI try karein." : "Gemini key add karo to main tumhari har baat samajh lungi.") + " Ya poochho: time kya hua, 234 plus 56, joke sunao, youtube kholo, gaana bajao.";
@@ -838,6 +983,23 @@ function runCommand(raw) {
   if (musicPlaying && has("band", "stop", "ruko", "rok", "chup", "pause")) {
     musicClose();
     return "Theek hai jaan, gaana band kar diya.";
+  }
+
+  // 0a) Flashlight / torch on-off
+  if (has("flashlight", "flash light", "torch", "batti", "bati", "टॉर्च", "फ्लैश")) {
+    const off = /(off|band|bujha|bujhao|bujh|बंद|बुझा)/i.test(q);
+    const on = /(\bon\b|jala|jalao|chalu|chala|जला|चालू)/i.test(q);
+    if (off) { setTorch(false); return "Flashlight band kar di jaan."; }
+    if (on) { setTorch(true); return "Flashlight on kar di jaan."; }
+  }
+
+  // 0b) Naam se call lagao (contact me dhoondh kar)
+  if (has("call", "caal", "dial") || (has("phone") && has("lagao", "laga", "milao", "karo", "kar", "lagado"))) {
+    const nm = callName(raw);
+    if (nm) {
+      makeCall(nm);
+      return `"${nm}" ko call laga rahi hoon jaan…`;
+    }
   }
 
   // 1) Music / gaana / song (+ naam) -> seedha bajao
@@ -1143,47 +1305,20 @@ muteBtn.addEventListener("click", () => {
   updateMuteBtn();
 });
 
-/* ---- Mode buttons ---- */
-onlineBtn.addEventListener("click", () => {
-  settings.mode = "online";
-  persistSettings();
-  refreshModeButtons();
-  addMsg(settings.apiKey
-    ? "Online AI on kar diya — ab main Gemini se smart jawab dunga."
-    : "Online AI on hai, lekin Gemini key add nahi ki. ⚙️ Settings me key daalein, warna offline brain hi chalega.", "bot");
-});
-offlineBtn.addEventListener("click", () => {
-  settings.mode = "offline";
-  persistSettings();
-  refreshModeButtons();
-  addMsg("Offline AI active — bina internet ke main local jawab dunga (time, date, calculator, joke, websites).", "bot");
-});
-
-/* ---- Phone Control ---- */
-phoneBtn.addEventListener("click", () => phoneModal.classList.add("open"));
-$("closePhone").addEventListener("click", () => phoneModal.classList.remove("open"));
-phoneModal.addEventListener("click", (e) => { if (e.target === phoneModal) phoneModal.classList.remove("open"); });
-phoneModal.querySelectorAll(".action").forEach((btn) => {
-  btn.addEventListener("click", () => {
-    const act = btn.dataset.act;
-    const num = act === "call" || act === "sms" ? prompt("Number daalein (country code ke saath):") : null;
-    const urls = {
-      youtube: "https://www.youtube.com",
-      google: "https://www.google.com",
-      whatsapp: "https://web.whatsapp.com",
-      maps: "https://maps.google.com",
-      spotify: "https://open.spotify.com",
-      instagram: "https://www.instagram.com",
-    };
-    if (act === "call") { if (num) openUrl("tel:" + encodeURIComponent(num)); }
-    else if (act === "sms") { if (num) openUrl("sms:" + encodeURIComponent(num)); }
-    else openUrl(urls[act]);
-    phoneModal.classList.remove("open");
+/* ---- Mode button (Online AI) ---- */
+if (onlineBtn) {
+  onlineBtn.addEventListener("click", () => {
+    settings.mode = "online";
+    persistSettings();
+    refreshModeButtons();
+    addMsg(settings.apiKey
+      ? "Online AI on kar diya — ab main Gemini se smart jawab dunga."
+      : "Online AI on hai, lekin Gemini key add nahi ki. ⚙️ Settings me key daalein, warna offline brain hi chalega.", "bot");
   });
-});
+}
 
 document.addEventListener("keydown", (e) => {
-  if (e.code === "Space" && !e.repeat && !settingsModal.classList.contains("open") && !phoneModal.classList.contains("open")) {
+  if (e.code === "Space" && !e.repeat && settingsModal && !settingsModal.classList.contains("open")) {
     e.preventDefault();
     tapToTalk();
   }
@@ -1192,6 +1327,12 @@ document.addEventListener("keydown", (e) => {
 /* ============================================================
    Settings modal
    ============================================================ */
+function refreshMemoryList() {
+  if (!memList) return;
+  const f = memory.facts || [];
+  memList.textContent = f.length ? f.map((x, i) => i + 1 + ". " + x).join("\n") : "Abhi kuch yaad nahi.";
+}
+
 function openSettings() {
   userNameInput.value = settings.userName;
   apiKeyInput.value = settings.apiKey;
@@ -1201,10 +1342,19 @@ function openSettings() {
   rateSelect.value = String(settings.rate);
   testResult.textContent = "";
   testResult.className = "";
+  refreshMemoryList();
   settingsModal.classList.add("open");
   loadVoices();   // phone ki available awaazein load karo (async)
 }
 function closeSettings() { settingsModal.classList.remove("open"); }
+
+if (memClearBtn) {
+  memClearBtn.addEventListener("click", () => {
+    forgetAll();
+    refreshMemoryList();
+    addMsg("Theek hai jaan, maine apni memory saaf kar di.", "bot");
+  });
+}
 
 settingsBtn.addEventListener("click", openSettings);
 $("closeSettings").addEventListener("click", closeSettings);

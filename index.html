@@ -57,16 +57,6 @@
           <span class="ftitle">Online AI</span>
           <span class="fsub">Internet</span>
         </button>
-        <button class="feature" id="offlineBtn">
-          <span class="ficon">🧠</span>
-          <span class="ftitle">Offline AI</span>
-          <span class="fsub">Local Mode</span>
-        </button>
-        <button class="feature" id="phoneBtn">
-          <span class="ficon">📱</span>
-          <span class="ftitle">Phone Control</span>
-          <span class="fsub">Smart Actions</span>
-        </button>
         <button class="feature" id="settingsBtn">
           <span class="ficon">⚙️</span>
           <span class="ftitle">Settings</span>
@@ -97,29 +87,6 @@
         <button class="mp-close" id="mpClose" title="Gaana band karein">✕</button>
       </div>
       <div class="mp-video" id="mpVideo"></div>
-    </div>
-
-    <!-- ===== Phone Control sheet ===== -->
-    <div class="modal-backdrop" id="phoneModal">
-      <div class="modal">
-        <div class="modal-head">
-          <h3>📱 Phone Control</h3>
-          <button class="icon-btn" id="closePhone">✕</button>
-        </div>
-        <div class="modal-body">
-          <div class="action-grid">
-            <button class="action" data-act="youtube">▶️ YouTube</button>
-            <button class="action" data-act="google">🔎 Google</button>
-            <button class="action" data-act="whatsapp">💬 WhatsApp</button>
-            <button class="action" data-act="maps">🗺️ Maps</button>
-            <button class="action" data-act="call">📞 Call</button>
-            <button class="action" data-act="sms">✉️ SMS</button>
-            <button class="action" data-act="spotify">🎵 Music</button>
-            <button class="action" data-act="instagram">📸 Instagram</button>
-          </div>
-          <small class="hint">Ye actions phone ki settings/apps kholte hain. Voice se bhi bolein: “open youtube”, “call karo”.</small>
-        </div>
-      </div>
     </div>
 
     <!-- ===== Settings Modal ===== -->
@@ -190,6 +157,13 @@
             <button class="btn-secondary" id="voiceTestBtn">🔊 Voice test</button>
           </div>
           <span id="testResult"></span>
+
+          <div class="field">
+            <span>🧠 Memory — jo DREAM yaad rakhti hai</span>
+            <div class="mem-list" id="memList">Abhi kuch yaad nahi.</div>
+            <button class="btn-secondary" id="memClearBtn">🧹 Memory clear</button>
+            <small>Bolo: “yaad rakho mujhe chai pasand hai” — DREAM usse hamesha yaad rakhegi, online aur offline dono me.</small>
+          </div>
         </div>
         <div class="modal-foot">
           <button class="btn-secondary" id="clearBtn">Chat clear</button>
