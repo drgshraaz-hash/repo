@@ -150,6 +150,10 @@ let listenGen = 0;        // purani session ke callbacks ignore karne ke liye
 let errStreak = 0;        // baar-baar error par backoff
 let sessionWatchdog = null; // ataketi session ko force-end karne ke liye
 let history = loadHistory(); // conversation: [{ role:'user'|'model', content }] (persist)
+let lastUserText = "";    // turant dohraye hue (echo) text ko rokne ke liye
+let lastUserAt = 0;
+let lastReplyText = "";   // DREAM ne abhi kya bola (apni awaaz ka echo pakadne ke liye)
+let lastReplyAt = 0;
 
 /* ============================================================
    UI helpers
@@ -168,6 +172,23 @@ function showWave(on) { wave.classList.toggle("on", !!on); }
 function showCancel(on) { cancelBtn.classList.toggle("on", !!on); }
 function escapeHtml(s) {
   return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+
+// Text compare ke liye normalize (lowercase + punctuation hatao)
+function normText(s) {
+  return String(s || "").toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, " ").replace(/\s+/g, " ").trim();
+}
+// Do text kaafi milte-julte hain? (echo/duplicate pakadne ke liye)
+function similarText(a, b) {
+  const A = normText(a), B = normText(b);
+  if (!A || !B) return false;
+  if (A === B) return true;
+  const wa = A.split(" ");
+  const wb = new Set(B.split(" "));
+  if (wa.length < 3) return false;              // bahut chhota text -> skip
+  let inter = 0;
+  for (const w of wa) if (wb.has(w)) inter++;
+  return inter / Math.max(wa.length, wb.size) >= 0.7;
 }
 function addMsg(text, who, id) {
   const div = document.createElement("div");
@@ -381,6 +402,9 @@ function ensureTtsUnlocked() {
 function speak(text, cb) {
   const done = () => { setOrbState("idle"); cb && cb(); };
   if (!settings.tts) { cb && cb(); return; }
+  // Yaad rakho abhi kya bola — taaki mic se apni hi awaaz ka echo na pakde
+  lastReplyText = text;
+  lastReplyAt = Date.now();
 
   if (isNative) {
     setOrbState("speaking"); setPill("busy", "Speaking…"); setStatus("Bol rahi hoon…");
@@ -1082,7 +1106,7 @@ async function doAsk(spokenText, displayText) {
 function afterAnswer() {
   if (continuous) {
     if (wakeMode) setWaitingUi(); else setListeningUi();
-    scheduleNext(500);
+    scheduleNext(900);   // TTS ki aawaaz khatam hone ke baad thoda gap -> echo na pakde
   } else {
     setIdleUi();
   }
@@ -1132,7 +1156,15 @@ function listenOnce() {
 function handleFinal(text) {
   const t = (text || "").trim();
   if (!t) return handleSessionEnd();
+  if (processing) return;                                  // DREAM abhi bol/soch rahi hai -> (echo) ignore
   errStreak = 0;
+
+  const now = Date.now();
+  // Apni hi awaaz ka echo ho (mic ne DREAM ki baat sun li) to chhod do
+  if (lastReplyText && now - lastReplyAt < 8000 && similarText(t, lastReplyText)) return handleSessionEnd();
+  // Wahi baat turant dobara aa gayi ho to naya bubble na banao (chat spam rokne ke liye)
+  if (lastUserText && now - lastUserAt < 8000 && similarText(t, lastUserText)) return handleSessionEnd();
+
   if (wakeMode) {
     const cleaned = stripWakeWord(t);
     if (cleaned === null) return handleSessionEnd();  // wake word nahi bola -> phir suno
@@ -1142,8 +1174,10 @@ function handleFinal(text) {
       speak("Haan jaan, bolo na!", () => { processing = false; afterAnswer(); });
       return;
     }
+    lastUserText = cleaned; lastUserAt = now;
     doAsk(cleaned, t);
   } else {
+    lastUserText = t; lastUserAt = now;
     doAsk(t, t);
   }
 }
