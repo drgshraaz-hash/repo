@@ -635,7 +635,7 @@ function localReply(raw) {
   if (has("battery", "charge")) return "Battery ki jankari ke liye notification bar dekhein — main abhi offline mode me hoon.";
 
   if (has("help", "madad", "kya kar sakte", "features")) {
-    return "Main tumhare liye YouTube khol sakti hoon, gaana baja sakti hoon, Google par kuch bhi search kar sakti hoon, aur WhatsApp, Instagram, Maps jaisi apps khol sakti hoon. Time, date aur calculation bhi bata deti hoon. Online AI on karne par main aur bhi smart ho jaati hoon.";
+    return "Main tumhare liye YouTube khol sakti hoon, “yeh gaana bajao” bolo to seedha gaana baja bhi sakti hoon, Google par kuch bhi search kar sakti hoon, aur WhatsApp, Instagram, Maps jaisi apps khol sakti hoon. Time, date aur calculation bhi bata deti hoon. Online AI on karne par main aur bhi smart ho jaati hoon.";
   }
 
   return "Hmm jaan, yeh main theek se samajh nahi paayi. " + (settings.apiKey ? "Ek baar phir bolo na, ya online AI try karein." : "Gemini key add karo to main tumhari har baat samajh lungi.") + " Ya poochho: time kya hua, 234 plus 56, joke sunao, youtube kholo, gaana bajao.";
@@ -856,7 +856,7 @@ function runCommand(raw) {
   }
 
   // 3) "<gaana ka naam> bajao / sunao / chalao" -> seedha bajao
-  if (/(baja|bajao|bajaa|sunao|chalao|chala)/i.test(q)) {
+  if (/(baja|bajao|bajaa|sunao|suno|chalao|chala|lagao)/i.test(q)) {
     const term = cleanQuery(raw);
     if (term) { playMusic(term); return `"${term}" baja rahi hoon…`; }
   }
