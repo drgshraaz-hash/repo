@@ -16,7 +16,20 @@ android {
             ignoreAssetsPattern '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
         }
     }
+    signingConfigs {
+        // Fixed keystore -> har build ka signature same rehta hai,
+        // isliye naya APK purane ke upar seedha install ho jaata hai.
+        debug {
+            storeFile file('nova.keystore')
+            storePassword 'nova1234'
+            keyAlias 'novakey'
+            keyPassword 'nova1234'
+        }
+    }
     buildTypes {
+        debug {
+            signingConfig signingConfigs.debug
+        }
         release {
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
