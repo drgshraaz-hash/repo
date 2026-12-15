@@ -1,0 +1,29 @@
+# Dependencies
+node_modules/
+
+# Build output
+dist/
+
+# Env / secrets (Gemini key kabhi commit na karein)
+.env
+.env.*
+*.local
+
+# Logs / OS
+*.log
+.DS_Store
+Thumbs.db
+
+# Capacitor / Android build artifacts
+android/app/build/
+android/build/
+android/.gradle/
+android/local.properties
+android/app/src/main/assets/public/
+android/app/src/main/assets/capacitor.config.json
+android/app/src/main/assets/capacitor.plugins.json
+
+# IDE
+.idea/
+.vscode/
+*.iml
