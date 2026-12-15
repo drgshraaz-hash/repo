@@ -92,6 +92,10 @@ const testResult = $("testResult");
 const voiceSelect = $("voiceSelect");
 const rateSelect = $("rateSelect");
 const voiceTestBtn = $("voiceTestBtn");
+const musicPlayer = $("musicPlayer");
+const mpVideo = $("mpVideo");
+const mpTitle = $("mpTitle");
+const mpSub = $("mpSub");
 
 /* ---------------- State ---------------- */
 let wakeMode = false;     // wake word zaroori hai? (chip se toggle)
@@ -340,8 +344,10 @@ function speak(text, cb) {
 
   if (isNative) {
     setOrbState("speaking"); setPill("busy", "Speaking…"); setStatus("Bol rahi hoon…");
-    const base = { text, rate: settings.rate || 1, pitch: 1.06, volume: 1.0 };
-    const idx = Number(settings.voiceIdx);
+    const base = { text, rate: settings.rate || 1, pitch: 1.12, volume: 1.0 };
+    // Auto mode me sabse pehle Hindi/Indian ladki ki awaaz chuno (girlfriend voice)
+    let idx = Number(settings.voiceIdx);
+    if (!(idx >= 0)) idx = bestIndianVoiceIndex();
     const chosen = idx >= 0 ? nativeVoices[idx] : null;
     const lang = (chosen && chosen.lang) || "en-IN";
     const opts = idx >= 0 ? { ...base, lang, voice: idx } : { ...base, lang };
@@ -361,7 +367,7 @@ function speak(text, cb) {
   window.speechSynthesis.cancel();
   const u = new SpeechSynthesisUtterance(text);
   u.rate = settings.rate || 1.02;
-  u.pitch = 1.05;
+  u.pitch = 1.1;
   const voices = window.speechSynthesis.getVoices();
   let v = settings.voiceURI ? voices.find((x) => x.voiceURI === settings.voiceURI) : null;
   if (!v) {
@@ -384,6 +390,25 @@ function speak(text, cb) {
 let nativeVoices = [];   // [{ name, lang }] — index == speak() ka voice index
 
 function voiceLabel(v) { return (v.name || "Voice") + " · " + (v.lang || ""); }
+
+// Auto mode: device par sabse pehle Hindi (India) ki awaaz chunte hain,
+// phir Indian English — taaki ek natural ladki (girlfriend) ki awaaz mile.
+function bestIndianVoiceIndex() {
+  if (!nativeVoices.length) return -1;
+  let best = -1, bestScore = 99;
+  nativeVoices.forEach((v, i) => {
+    const l = (v.lang || "").toLowerCase();
+    let s;
+    if (/^hi(-|_|$)/.test(l)) s = 0;          // Hindi (India) — female voice
+    else if (/^en-in/.test(l)) s = 1;         // Indian English
+    else if (/^en-gb/.test(l)) s = 2;
+    else if (/^en/.test(l)) s = 3;
+    else if (/^hi/.test(l)) s = 4;
+    else s = 9;
+    if (s < bestScore) { bestScore = s; best = i; }
+  });
+  return best;
+}
 
 async function loadVoices() {
   if (!voiceSelect) return;
@@ -422,7 +447,7 @@ async function loadVoices() {
   voiceSelect.innerHTML = "";
   const auto = document.createElement("option");
   auto.value = isNative ? "-1" : "";
-  auto.textContent = "Auto (best available)";
+  auto.textContent = "Auto (girlfriend voice)";
   voiceSelect.appendChild(auto);
   for (const it of items) {
     const o = document.createElement("option");
@@ -649,6 +674,115 @@ function openUrl(url) {
 }
 
 /* ============================================================
+   In-app music player — "yeh gana bajao" par waqai gaana bajta hai
+   Public (CORS-enabled) endpoints se pehla video dhoondte hain, phir
+   app ke andar YouTube embed me autoplay karte hain.
+   ============================================================ */
+let musicPlaying = false;
+let musicWasListening = false;
+
+const VIDEO_APIS = [
+  { kind: "invidious", url: (q) => "https://invidious.f5.si/api/v1/search?q=" + encodeURIComponent(q) + "&type=video" },
+  { kind: "piped", url: (q) => "https://api.piped.private.coffee/search?q=" + encodeURIComponent(q) + "&filter=music_songs" },
+  { kind: "invidious", url: (q) => "https://inv.nadeko.net/api/v1/search?q=" + encodeURIComponent(q) + "&type=video" },
+  { kind: "piped", url: (q) => "https://pipedapi.drgns.space/search?q=" + encodeURIComponent(q) + "&filter=music_songs" },
+  { kind: "invidious", url: (q) => "https://invidious.privacyredirect.com/api/v1/search?q=" + encodeURIComponent(q) + "&type=video" },
+];
+
+async function fetchJson(url, ms) {
+  const ctrl = new AbortController();
+  const to = setTimeout(() => ctrl.abort(), ms || 6000);
+  try {
+    const res = await fetch(url, { signal: ctrl.signal });
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    return await res.json();
+  } finally {
+    clearTimeout(to);
+  }
+}
+
+// Sabse pehla video dhundo — endpoints ek-ek karke try karo
+async function resolveVideo(query) {
+  for (const api of VIDEO_APIS) {
+    try {
+      const data = await fetchJson(api.url(query), 6000);
+      if (api.kind === "invidious" && Array.isArray(data)) {
+        const v = data.find((x) => x && x.videoId);
+        if (v) return { id: v.videoId, title: v.title || query, author: v.author || "" };
+      } else if (api.kind === "piped" && data && Array.isArray(data.items)) {
+        const it = data.items.find((x) => x && x.url && x.url.includes("v="));
+        if (it) return { id: it.url.split("v=")[1].split("&")[0], title: it.title || query, author: it.uploaderName || "" };
+      }
+    } catch (e) {
+      console.warn("Music search fail:", api.kind, e);
+    }
+  }
+  return null;
+}
+
+function showMusicBar(title, sub) {
+  if (mpTitle) mpTitle.textContent = title || "DREAM Music";
+  if (mpSub) mpSub.textContent = sub || "";
+  if (musicPlayer) musicPlayer.classList.add("open");
+}
+
+// Gaana bajte waqt mic band kar dete hain — warna assistant gaane ke bol sun lega
+function pauseForMusic() {
+  if (continuous) {
+    musicWasListening = true;
+    continuous = false;
+    listenGen++;
+    clearTimeout(restartTimer);
+    listening = false;
+    stt.stop();
+  }
+}
+function resumeAfterMusic() {
+  if (musicWasListening) { musicWasListening = false; startContinuous(); }
+}
+
+function stopMusic() {
+  musicPlaying = false;
+  if (mpVideo) mpVideo.innerHTML = "";
+  if (musicPlayer) musicPlayer.classList.remove("open");
+  resumeAfterMusic();
+}
+
+async function playMusic(query) {
+  const term = (query || "").trim();
+  musicPlaying = true;
+  pauseForMusic();
+  if (mpVideo) mpVideo.innerHTML = "";
+  showMusicBar(term || "DREAM Music", "Gaana dhoond rahi hoon…");
+
+  const v = term ? await resolveVideo(term) : null;
+  if (!musicPlaying) return;   // beech me band kar diya
+
+  if (v) {
+    showMusicBar(v.title || term, (v.author ? v.author + " · " : "") + "Baj raha hai 🎶");
+    if (mpVideo) {
+      const src =
+        "https://www.youtube-nocookie.com/embed/" + encodeURIComponent(v.id) +
+        "?autoplay=1&playsinline=1&rel=0&modestbranding=1";
+      const f = document.createElement("iframe");
+      f.setAttribute("allow", "autoplay; encrypted-media; picture-in-picture");
+      f.setAttribute("allowfullscreen", "");
+      f.src = src;
+      mpVideo.appendChild(f);
+    }
+  } else {
+    // Online search nahi mila -> YouTube par search khol do (aakhri raasta)
+    stopMusic();
+    openUrl("https://www.youtube.com/results?search_query=" + encodeURIComponent(term || "song"));
+  }
+}
+
+function musicClose() {
+  musicWasListening = false;
+  stopMusic();
+}
+
+/* ============================================================
    Full-access command router
    "youtube kholo", "gaana bajao", "google par ... search karo" jaisi
    commands online aur offline dono mode me kaam karti hain.
@@ -682,7 +816,7 @@ const SITE_ALIASES = {
   "play store": "playstore",
 };
 // Query se filler/command words hata kar asli term nikaalo
-const CMD_FILLER = /\b(play|bajao|baja|chalao|chala|sunao|lagao|music|gaana|gana|song|sangeet|youtube|you tube|google|whatsapp|instagram|facebook|twitter|spotify|gmail|maps|github|flipkart|amazon|netflix|hotstar|paytm|playstore|play store|please|karo|kar|kijiye|kro|do|de|ke liye|for|me|mein|par|pe|on|open|kholo|khol|launch|start|dekho|search|dhundo|dhoondo|find|khojo|ko|ka|ki|the|word|wala|na|bhai|jaan)\b/gi;
+const CMD_FILLER = /\b(play|bajao|baja|chalao|chala|sunao|lagao|music|gaana|gana|song|sangeet|youtube|you tube|google|whatsapp|instagram|facebook|twitter|spotify|gmail|maps|github|flipkart|amazon|netflix|hotstar|paytm|playstore|play store|please|karo|kar|kijiye|kro|do|de|ke liye|for|me|mein|par|pe|on|open|kholo|khol|launch|start|dekho|search|dhundo|dhoondo|find|khojo|yeh|ye|this|mujhe|jara|zara|abhi|ko|ka|ki|the|word|wala|na|bhai|jaan)\b/gi;
 
 function findSite(q) {
   for (const k of Object.keys(SITE_URLS)) if (new RegExp("\\b" + k + "\\b", "i").test(q)) return k;
@@ -700,39 +834,44 @@ function runCommand(raw) {
   const action = /(open|khol|launch|chala|chal|baja|play|sunao|dekh|go to|jao|visit|start)/i.test(q);
   const site = findSite(q);
 
-  // 1) Music / gaana / song
-  if (has("music", "gaana", "gana", "song", "sangeet")) {
-    const term = cleanQuery(raw);
-    openUrl(term
-      ? "https://www.youtube.com/results?search_query=" + encodeURIComponent(term + " song")
-      : "https://music.youtube.com");
-    return term ? `${term} bajaa rahi hoon…` : "Music chala rahi hoon…";
+  // 0) Gaana band karo
+  if (musicPlaying && has("band", "stop", "ruko", "rok", "chup", "pause")) {
+    musicClose();
+    return "Theek hai jaan, gaana band kar diya.";
   }
 
-  // 2) "play <something>" -> YouTube search
+  // 1) Music / gaana / song (+ naam) -> seedha bajao
+  if (has("music", "gaana", "gana", "song", "sangeet")) {
+    const term = cleanQuery(raw);
+    if (term) { playMusic(term); return `${term} baja rahi hoon jaan…`; }
+    openUrl("https://music.youtube.com");
+    return "Music chala rahi hoon…";
+  }
+
+  // 2) "play <something>" -> seedha bajao
   const pm = raw.match(/^\s*play\s+(.+)/i);
   if (pm) {
     const term = cleanQuery(pm[1]);
-    if (term) {
-      openUrl("https://www.youtube.com/results?search_query=" + encodeURIComponent(term));
-      return `YouTube par "${term}" chala rahi hoon…`;
-    }
+    if (term) { playMusic(term); return `"${term}" baja rahi hoon…`; }
   }
 
-  // 3) Known site (+ action ya akela site naam)
+  // 3) "<gaana ka naam> bajao / sunao / chalao" -> seedha bajao
+  if (/(baja|bajao|bajaa|sunao|chalao|chala)/i.test(q)) {
+    const term = cleanQuery(raw);
+    if (term) { playMusic(term); return `"${term}" baja rahi hoon…`; }
+  }
+
+  // 4) Known site (youtube + naam -> wahi bajao, warna app/website kholo)
   if (site && (action || q === site || new RegExp("^(hey )?" + site + "$", "i").test(q))) {
     if (site === "youtube") {
       const term = cleanQuery(raw);
-      if (term) {
-        openUrl("https://www.youtube.com/results?search_query=" + encodeURIComponent(term));
-        return `YouTube par "${term}" chala rahi hoon…`;
-      }
+      if (term) { playMusic(term); return `"${term}" baja rahi hoon…`; }
     }
     openUrl(SITE_URLS[site]);
     return capSite(site) + " khol rahi hoon…";
   }
 
-  // 4) Web search
+  // 5) Web search
   if (has("search", "dhundo", "dhoondo", "find", "khojo") || (has("google") && /\b(par|pe|on)\b/i.test(q))) {
     const term = cleanQuery(raw);
     if (term) {
@@ -741,7 +880,7 @@ function runCommand(raw) {
     }
   }
 
-  // 5) Akela site naam
+  // 6) Akela site naam
   if (site) { openUrl(SITE_URLS[site]); return capSite(site) + " khol rahi hoon…"; }
 
   return null;
@@ -888,6 +1027,7 @@ function tapToTalk() {
   ensureTtsUnlocked();
   hideWarn();
   if ("speechSynthesis" in window) window.speechSynthesis.cancel();
+  if (musicPlaying) { musicWasListening = false; stopMusic(); }
   if (continuous) stopContinuous();
   else startContinuous();
 }
@@ -908,7 +1048,8 @@ function stopContinuous() {
   listening = false;
   stt.stop();
   setIdleUi();
-  // Cancel = sab band -> sleep/background service bhi band karo
+  // Cancel = sab band -> gaana + sleep/background service bhi band karo
+  if (musicPlaying) { musicWasListening = false; stopMusic(); }
   if (sleepMode) stopSleepMode();
 }
 
@@ -948,6 +1089,14 @@ sleepBtn.addEventListener("click", () => {
   if (sleepMode) stopContinuous();   // ON -> band karo (continuous + service)
   else startSleepMode();             // OFF -> chalu karo
 });
+
+// Music player band karne ka button
+if ($("mpClose")) {
+  $("mpClose").addEventListener("click", () => {
+    musicClose();
+    addMsg("Gaana band kar diya.", "bot");
+  });
+}
 
 function updateWakeBtn() {
   wakeBtn.textContent = "🎙 Wake: " + (wakeMode ? "ON" : "OFF");
@@ -1187,6 +1336,10 @@ function sttSupported() {
 
   // Purani launch se bacha hua background service (agar koi ho) saaf karo
   if (isNative) { try { DreamBackground.stop().catch(() => {}); } catch {} }
+
+  // Phone ki available awaazein pehle se load kar lo — taaki auto mode me
+  // turant Hindi/Indian ladki ki awaaz (girlfriend voice) chuni ja sake
+  if (isNative) { try { loadVoices(); } catch {} }
 
   // Pehla greeting message
   addMsg(`Hi ${settings.userName} jaan! Main ${settings.name} hoon — tumhari pyaari AI girlfriend. Bolo na, kya baat karni hai aaj?`, "bot");

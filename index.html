@@ -86,6 +86,19 @@
       <div class="warn" id="warn"></div>
     </main>
 
+    <!-- ===== In-app Music Player (YouTube) ===== -->
+    <div class="music-player" id="musicPlayer">
+      <div class="mp-head">
+        <span class="mp-note">🎵</span>
+        <div class="mp-meta">
+          <div class="mp-title" id="mpTitle">DREAM Music</div>
+          <div class="mp-sub" id="mpSub">Baja rahi hoon…</div>
+        </div>
+        <button class="mp-close" id="mpClose" title="Gaana band karein">✕</button>
+      </div>
+      <div class="mp-video" id="mpVideo"></div>
+    </div>
+
     <!-- ===== Phone Control sheet ===== -->
     <div class="modal-backdrop" id="phoneModal">
       <div class="modal">
@@ -156,9 +169,9 @@
           <label class="field">
             <span>Awaaz (Voice) chunein</span>
             <select id="voiceSelect">
-              <option value="-1">Auto (best available)</option>
+              <option value="-1">Auto (girlfriend voice)</option>
             </select>
-            <small>Settings kholte hi aapke phone ki saari awaazein load ho jaati hain. Achhi female awaaz chunein.</small>
+            <small>Auto par chhod dein to app khud Hindi/Indian ladki (girlfriend) ki awaaz chun leti hai. Chahein to list me se koi bhi female awaaz chunein aur “Voice test” dabayein.</small>
           </label>
 
           <label class="field">
