@@ -130,6 +130,16 @@ function addMsg(text, who, id) {
 function showWarn(msg) { warnEl.innerHTML = msg; warnEl.style.display = "block"; }
 function hideWarn() { warnEl.style.display = "none"; }
 
+// Koi bhi uncaught error screen par dikhe — taaki problem chhupe nahi
+window.addEventListener("error", (e) => {
+  try { showWarn("⚠️ " + escapeHtml(e.message || "Script error")); } catch {}
+});
+window.addEventListener("unhandledrejection", (e) => {
+  const r = e && e.reason;
+  const m = (r && (r.message || r.error || r)) || "Promise error";
+  try { showWarn("⚠️ " + escapeHtml(String(m))); } catch {}
+});
+
 function modeLabel() {
   if (!navigator.onLine) return "Offline Mode";
   return settings.mode === "offline" ? "Offline Mode" : "Online Mode";
@@ -185,16 +195,39 @@ const stt = (() => {
   let cur = null;
   let nativeBound = false;
   let nativeLastPartial = "";
+  let nativeFinalizeTimer = null;
+
+  // Native plugin text ko partial events me stream karta hai. Jab ~1.2s tak
+  // koi naya text na aaye to maan lete hain ki boli hui baat khatam ho gayi,
+  // aur wahi text final answer bana dete hain. (Kuch devices par final
+  // promise khaali aata hai, isliye event-based route zyada bharosemand hai.)
+  function nativeFinalizeSoon(delay) {
+    clearTimeout(nativeFinalizeTimer);
+    nativeFinalizeTimer = setTimeout(() => {
+      const s = cur;
+      if (!s) return;
+      cur = null;                       // ek hi session sirf ek baar finalize ho
+      const t = (nativeLastPartial || "").trim();
+      nativeLastPartial = "";
+      try { SpeechRecognition.stop(); } catch {}
+      s.onFinal && s.onFinal(t);
+    }, delay);
+  }
 
   async function bindNative() {
     if (nativeBound) return;
     nativeBound = true;
     try {
-      // Native plugin partial text stream karta hai — final ke liye isi ka aakhri
-      // partial use karte hain (silence par plugin khud band ho jaata hai).
       await SpeechRecognition.addListener("partialResults", (d) => {
-        const t = d.matches && d.matches[0];
-        if (t) { nativeLastPartial = t; cur && cur.onPartial && cur.onPartial(t); }
+        const t = (d.matches && d.matches[0]) || "";
+        if (t) {
+          nativeLastPartial = t;
+          if (cur) { cur.onPartial && cur.onPartial(t); nativeFinalizeSoon(1200); }
+        }
+      });
+      await SpeechRecognition.addListener("listeningState", (d) => {
+        // Mic band hone lage -> thoda intezaar karke final nikaal do
+        if (d && d.status === "stopped" && cur) nativeFinalizeSoon(400);
       });
     } catch (e) {
       console.warn("native listener bind failed", e);
@@ -227,18 +260,17 @@ const stt = (() => {
         return;
       }
       nativeLastPartial = "";
+      clearTimeout(nativeFinalizeTimer);
       try {
-        // ZAROORI: partialResults:true karne par plugin ka start() turant khaali
-        // resolve ho jaata hai (asli result event me aata hai) — isliye false.
-        // Ab start() aapke bolne ke baad final matches ke saath resolve hota hai.
-        const res = await SpeechRecognition.start({
+        // partialResults:true par plugin text ko "partialResults" event me
+        // stream karta hai (sabse reliable route). start() turant khaali resolve
+        // hota hai — usse ignore karte hain; final text event + silence se aata hai.
+        await SpeechRecognition.start({
           language: "en-IN",
           maxResults: 1,
-          partialResults: false,
+          partialResults: true,
           popup: false,
         });
-        const m = (res && res.matches && res.matches[0]) || nativeLastPartial || "";
-        session.onFinal && session.onFinal(m);
       } catch (e) {
         session.onError && session.onError(e);
       }
@@ -268,6 +300,7 @@ const stt = (() => {
 
   async function stop() {
     cur = null;
+    clearTimeout(nativeFinalizeTimer);
     if (isNative) { try { await SpeechRecognition.stop(); } catch {} return; }
     if (web) { try { web.stop(); } catch {} }
   }
@@ -353,15 +386,26 @@ async function geminiCallOnce(cfg, userText, historyArr) {
   const contents = (historyArr || []).slice(-10).map((m) => ({ role: m.role, parts: [{ text: m.content }] }));
   contents.push({ role: "user", parts: [{ text: userText }] });
 
-  const res = await fetch(url, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      systemInstruction: { parts: [{ text: system }] },
-      contents,
-      generationConfig: { temperature: 0.85, topP: 0.95, maxOutputTokens: 256 },
-    }),
-  });
+  // Timeout ke bina fetch hamesha ke liye latak sakta hai -> "koi jawab nahi"
+  const ctrl = new AbortController();
+  const to = setTimeout(() => ctrl.abort(), 12000);
+  let res;
+  try {
+    res = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        systemInstruction: { parts: [{ text: system }] },
+        contents,
+        generationConfig: { temperature: 0.85, topP: 0.95, maxOutputTokens: 256 },
+      }),
+      signal: ctrl.signal,
+    });
+  } catch (e) {
+    clearTimeout(to);
+    throw new Error(e && e.name === "AbortError" ? "Internet slow hai (timeout)" : (e.message || "Network error"));
+  }
+  clearTimeout(to);
 
   if (!res.ok) {
     let msg = "HTTP " + res.status;
@@ -391,9 +435,19 @@ async function geminiCall(cfg, userText, historyArr) {
 
 // User ki key se available models laao (settings ke "Models load" button ke liye)
 async function listModels(apiKey) {
-  const res = await fetch(
-    "https://generativelanguage.googleapis.com/v1beta/models?pageSize=200&key=" + encodeURIComponent(apiKey)
-  );
+  const ctrl = new AbortController();
+  const to = setTimeout(() => ctrl.abort(), 12000);
+  let res;
+  try {
+    res = await fetch(
+      "https://generativelanguage.googleapis.com/v1beta/models?pageSize=200&key=" + encodeURIComponent(apiKey),
+      { signal: ctrl.signal }
+    );
+  } catch (e) {
+    clearTimeout(to);
+    throw new Error(e && e.name === "AbortError" ? "Internet slow hai (timeout)" : (e.message || "Network error"));
+  }
+  clearTimeout(to);
   if (!res.ok) {
     let msg = "HTTP " + res.status;
     try { const j = await res.json(); msg = (j.error && j.error.message) || msg; } catch {}
@@ -595,11 +649,11 @@ function listenOnce() {
     onError: settle((e) => handleSessionError(e)),
   });
 
-  // Safety net: agar recognition 20s tak koi jawab na de to dobara shuru karo
+  // Safety net: agar recognition 10s tak kuch na de to dobara shuru karo
   clearTimeout(sessionWatchdog);
   sessionWatchdog = setTimeout(() => {
     if (gen === listenGen && listening) { listening = false; handleSessionEnd(); }
-  }, 20000);
+  }, 10000);
 }
 
 function handleFinal(text) {
@@ -627,7 +681,7 @@ function handleSessionEnd() {
   errStreak = 0;
   if (continuous) {
     if (wakeMode) setWaitingUi(); else setListeningUi();
-    scheduleNext(300);
+    scheduleNext(600);
   } else {
     setIdleUi();
   }
@@ -635,11 +689,12 @@ function handleSessionEnd() {
 
 function handleSessionError(e) {
   if (processing) return;
-  const err = String((e && (e.error || e.message)) || "").toLowerCase();
+  const msg = String((e && (e.error || e.message)) || e || "unknown");
+  const err = msg.toLowerCase();
 
-  // Mic permission problem -> sab band kar do
-  if (/not-allowed|denied|permission|audio-capture|service-not-allowed|not available/.test(err)) {
-    showWarn("Mic permission block hai. Android me: Settings → Apps → DREAM → Permissions → Microphone → Allow karein.");
+  // Mic permission / availability problem -> sab band kar do + saaf message
+  if (/not-allowed|denied|permission|audio-capture|service-not-allowed|not available|missing|unavailable/.test(err)) {
+    showWarn("⚠️ " + escapeHtml(msg) + "<br>Android me: Settings → Apps → DREAM → Permissions → Microphone → <b>Allow</b> karein.");
     stopContinuous();
     return;
   }
@@ -712,7 +767,7 @@ wakeBtn.addEventListener("click", async () => {
     listenGen++;
     clearTimeout(restartTimer);
     listening = false;
-    try { await stt.stop(); } catch {}
+    stt.stop();                 // plugin ka stop() resolve nahi karta, isliye await nahi
     if (wakeMode) setWaitingUi(); else setListeningUi();
     scheduleNext(300);
   } else {
@@ -857,6 +912,23 @@ loadModelsBtn.addEventListener("click", async () => {
     testResult.textContent = "✕ " + e.message;
     testResult.className = "err";
   }
+});
+
+/* ---- Mic test: sirf voice recognition check (AI/Gemini ke bina) ---- */
+$("micTestBtn").addEventListener("click", async () => {
+  testResult.textContent = "🎤 Suno… abhi boliye (2-3 sec)";
+  testResult.className = "";
+  const ok = await ensureSpeechReady();
+  if (!ok) { testResult.textContent = "✕ Speech recognition available nahi"; testResult.className = "err"; return; }
+  let done = false;
+  const finish = (txt, cls) => { if (done) return; done = true; clearTimeout(to); testResult.textContent = txt; testResult.className = cls; };
+  const to = setTimeout(() => finish("✕ Kuch sunai nahi diya — mic ya awaaz check karein", "err"), 9000);
+  stt.start({
+    onFinal: (t) => finish(t ? "✓ Suna: " + t : "✕ Kuch samajh nahi aaya (awaaz clear nahi)", t ? "ok" : "err"),
+    onPartial: (t) => { if (!done) testResult.textContent = "…" + t; },
+    onEnd: () => finish("✕ Kuch sunai nahi diya — dobara try karein", "err"),
+    onError: (e) => finish("✕ " + String((e && (e.error || e.message)) || e), "err"),
+  });
 });
 
 /* ============================================================
