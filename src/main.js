@@ -85,11 +85,14 @@ const loadModelsBtn = $("loadModelsBtn");
 const testResult = $("testResult");
 
 /* ---------------- State ---------------- */
-let wakeMode = false;
+let wakeMode = false;     // wake word zaroori hai? (chip se toggle)
+let continuous = false;   // lagataar sunna — jab tak band na karo
 let processing = false;
-let listening = false;
+let listening = false;    // abhi ek recognition session chal raha hai
 let restartTimer = null;
 let audioUnlocked = false;
+let listenGen = 0;        // purani session ke callbacks ignore karne ke liye
+let errStreak = 0;        // baar-baar error par backoff
 let history = []; // conversation: [{ role:'user'|'model', content }]
 
 /* ============================================================
@@ -134,7 +137,9 @@ function modeLabel() {
 function setWaitingUi() {
   setOrbState("idle");
   setPill("ready", modeLabel());
-  setStatus('Bolo <strong>"' + escapeHtml(settings.wakeWord) + '"</strong> se start karne ke liye');
+  setStatus('Sunn raha hoon… bolein <strong>“' + escapeHtml(settings.wakeWord) + '”</strong>');
+  showWave(false);
+  showCancel(true);
 }
 function setIdleUi() {
   setOrbState("idle");
@@ -178,16 +183,17 @@ const stt = (() => {
   }
   let cur = null;
   let nativeBound = false;
+  let nativeLastPartial = "";
 
   async function bindNative() {
     if (nativeBound) return;
     nativeBound = true;
     try {
+      // Native plugin partial text stream karta hai — final ke liye isi ka aakhri
+      // partial use karte hain (silence par plugin khud band ho jaata hai).
       await SpeechRecognition.addListener("partialResults", (d) => {
-        if (cur && d.matches && d.matches[0]) cur.onPartial && cur.onPartial(d.matches[0]);
-      });
-      await SpeechRecognition.addListener("listeningState", (d) => {
-        if (d.status === "stopped" && cur) cur.onEnd && cur.onEnd();
+        const t = d.matches && d.matches[0];
+        if (t) { nativeLastPartial = t; cur && cur.onPartial && cur.onPartial(t); }
       });
     } catch (e) {
       console.warn("native listener bind failed", e);
@@ -219,6 +225,7 @@ const stt = (() => {
         session.onError && session.onError(new Error("Is device par speech recognition available nahi hai."));
         return;
       }
+      nativeLastPartial = "";
       try {
         const res = await SpeechRecognition.start({
           language: "en-IN",
@@ -226,9 +233,9 @@ const stt = (() => {
           partialResults: true,
           popup: false,
         });
-        const m = res && res.matches && res.matches[0];
-        if (m) session.onFinal && session.onFinal(m);
-        else session.onEnd && session.onEnd();
+        // Final matches mile to wahi, warna aakhri partial text
+        const m = (res && res.matches && res.matches[0]) || nativeLastPartial || "";
+        session.onFinal && session.onFinal(m);
       } catch (e) {
         session.onError && session.onError(e);
       }
@@ -541,73 +548,99 @@ async function doAsk(spokenText, displayText) {
   speak(reply, () => { processing = false; afterAnswer(); });
 }
 
+// Jawab dene ke baad: continuous on hai to dobara sunna shuru karo
 function afterAnswer() {
-  if (wakeMode) { setWaitingUi(); scheduleListen(350); }
-  else setIdleUi();
+  if (continuous) {
+    if (wakeMode) setWaitingUi(); else setListeningUi();
+    scheduleNext(500);
+  } else {
+    setIdleUi();
+  }
 }
 
-function scheduleListen(delay) {
+// Tab tak sunte raho jab tak 'continuous' on hai
+function scheduleNext(delay) {
   clearTimeout(restartTimer);
   restartTimer = setTimeout(() => {
-    if (wakeMode && !processing && !listening) startListen();
+    if (continuous && !processing && !listening) listenOnce();
   }, delay);
 }
 
-function startListen() {
-  if (listening || processing) return;
+// Ek recognition session; khatam hone par khud dobara shuru hoga (agar continuous)
+function listenOnce() {
+  if (!continuous || processing || listening) return;
+  const gen = ++listenGen;
   listening = true;
   setListeningUi();
+
+  let settled = false;
+  const settle = (fn) => (arg) => {
+    if (gen !== listenGen || settled) return; // purani/cancel ki gayi session -> ignore
+    settled = true;
+    listening = false;
+    fn(arg);
+  };
+
   stt.start({
-    onFinal: (text) => { listening = false; onFinalText(text); },
+    onFinal: settle(handleFinal),
     onPartial: (text) => {
+      if (gen !== listenGen) return;
       if (!processing) setStatus("<strong>" + escapeHtml(text) + "</strong>");
     },
-    onEnd: () => { listening = false; onListenEnd(); },
-    onError: (e) => { listening = false; onListenError(e); },
+    onEnd: settle(() => handleSessionEnd()),
+    onError: settle((e) => handleSessionError(e)),
   });
 }
 
-function onFinalText(text) {
-  if (processing) return;
+function handleFinal(text) {
+  const t = (text || "").trim();
+  if (!t) return handleSessionEnd();
+  errStreak = 0;
   if (wakeMode) {
-    const cleaned = stripWakeWord(text);
-    if (cleaned === null) { // wake word nahi bola -> chup-chaap sune rakho
-      if (!listening) scheduleListen(250);
-      return;
-    }
-    if (!cleaned) {
+    const cleaned = stripWakeWord(t);
+    if (cleaned === null) return handleSessionEnd();  // wake word nahi bola -> phir suno
+    if (!cleaned) {                                   // sirf wake word
       processing = true;
       addMsg("Haan, boliye!", "bot");
       speak("Haan, boliye!", () => { processing = false; afterAnswer(); });
       return;
     }
-    doAsk(cleaned, text);
+    doAsk(cleaned, t);
   } else {
-    doAsk(text, text);
+    doAsk(t, t);
   }
 }
 
-function onListenEnd() {
+// Session bina command ke khatam -> continuous hai to dobara shuru karo
+function handleSessionEnd() {
   if (processing) return;
-  if (wakeMode) { setWaitingUi(); scheduleListen(250); }
-  else setIdleUi();
+  errStreak = 0;
+  if (continuous) {
+    if (wakeMode) setWaitingUi(); else setListeningUi();
+    scheduleNext(300);
+  } else {
+    setIdleUi();
+  }
 }
 
-function onListenError(e) {
+function handleSessionError(e) {
   if (processing) return;
-  const err = (e && e.error) || "";
-  if (err === "not-allowed" || err === "service-not-allowed") {
-    showWarn("Mic permission block hai. Browser/app settings me microphone allow karein.");
-    wakeMode = false; updateWakeBtn(); setIdleUi();
+  const err = String((e && (e.error || e.message)) || "").toLowerCase();
+
+  // Mic permission problem -> sab band kar do
+  if (/not-allowed|denied|permission|audio-capture|service-not-allowed|not available/.test(err)) {
+    showWarn("Mic permission block hai. Android me: Settings → Apps → DREAM → Permissions → Microphone → Allow karein.");
+    stopContinuous();
     return;
   }
-  if (err === "no-speech" || err === "aborted" || err === "no-match") {
-    if (wakeMode) { setWaitingUi(); scheduleListen(400); }
-    else setIdleUi();
-    return;
+  // no-speech / aborted / no-match / network -> thoda ruk kar dobara suno
+  errStreak++;
+  if (continuous) {
+    if (wakeMode) setWaitingUi(); else setListeningUi();
+    scheduleNext(Math.min(2500, 400 + errStreak * 300));
+  } else {
+    setIdleUi();
   }
-  console.warn("STT error:", e);
-  if (wakeMode) scheduleListen(500); else setIdleUi();
 }
 
 /* ============================================================
@@ -617,26 +650,38 @@ function tapToTalk() {
   if (processing) return;
   ensureTtsUnlocked();
   hideWarn();
-  if (listening) { stopListening(); return; }
   if ("speechSynthesis" in window) window.speechSynthesis.cancel();
-  startListen();
+  if (continuous) stopContinuous();
+  else startContinuous();
 }
-function stopListening() {
+
+// Ek baar chalu -> DREAM lagataar sunta rahega, jab tak aap band na karein
+async function startContinuous() {
+  if (!(await ensureSpeechReady())) { setIdleUi(); return; }
+  continuous = true;
+  errStreak = 0;
+  if (wakeMode) setWaitingUi(); else setListeningUi();
+  listenOnce();
+}
+
+function stopContinuous() {
+  continuous = false;
+  listenGen++;                    // chal rahi/pending session ke callbacks ignore
   clearTimeout(restartTimer);
-  stt.stop();
   listening = false;
+  stt.stop();
   setIdleUi();
 }
 
 orbWrap.addEventListener("click", tapToTalk);
-cancelBtn.addEventListener("click", stopListening);
+cancelBtn.addEventListener("click", stopContinuous);
 
 function updateWakeBtn() {
   wakeBtn.textContent = "🎙 Wake: " + (wakeMode ? "ON" : "OFF");
   wakeBtn.classList.toggle("active", wakeMode);
 }
 
-async function enableWakeMode() {
+async function ensureSpeechReady() {
   const ok = await stt.available();
   if (!ok) {
     showWarn(isNative
@@ -645,7 +690,6 @@ async function enableWakeMode() {
     return false;
   }
   await stt.ensurePermission();
-  startListen();
   return true;
 }
 
@@ -653,13 +697,15 @@ wakeBtn.addEventListener("click", async () => {
   ensureTtsUnlocked();
   wakeMode = !wakeMode;
   updateWakeBtn();
-  if (wakeMode) {
-    setWaitingUi();
-    const ok = await enableWakeMode();
-    if (!ok) { wakeMode = false; updateWakeBtn(); setIdleUi(); }
-  } else {
+  if (continuous) {
+    // chal raha hai -> naye mode me dobara shuru karo
+    listenGen++;
     clearTimeout(restartTimer);
-    stt.stop(); listening = false;
+    listening = false;
+    try { await stt.stop(); } catch {}
+    if (wakeMode) setWaitingUi(); else setListeningUi();
+    scheduleNext(300);
+  } else {
     setIdleUi();
   }
 });
