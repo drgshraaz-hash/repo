@@ -1,5 +1,5 @@
 import "./style.css";
-import { Capacitor } from "@capacitor/core";
+import { Capacitor, registerPlugin } from "@capacitor/core";
 import { SpeechRecognition } from "@capacitor-community/speech-recognition";
 import { TextToSpeech } from "@capacitor-community/text-to-speech";
 
@@ -11,6 +11,8 @@ import { TextToSpeech } from "@capacitor-community/text-to-speech";
    ============================================================ */
 
 const isNative = Capacitor.isNativePlatform();
+// Native (APK) me app ka apna background service plugin
+const DreamBackground = isNative ? registerPlugin("DreamBackground") : null;
 
 /* ---------------- Settings ---------------- */
 const DEFAULTS = {
@@ -71,6 +73,7 @@ const pillText = $("pillText");
 const greetName = $("greetName");
 const wakeBtn = $("wakeBtn");
 const muteBtn = $("muteBtn");
+const sleepBtn = $("sleepBtn");
 const onlineBtn = $("onlineBtn");
 const offlineBtn = $("offlineBtn");
 const phoneBtn = $("phoneBtn");
@@ -92,6 +95,7 @@ const voiceTestBtn = $("voiceTestBtn");
 
 /* ---------------- State ---------------- */
 let wakeMode = false;     // wake word zaroori hai? (chip se toggle)
+let sleepMode = false;    // sleep/background me sunte rehna (foreground service)
 let continuous = false;   // lagataar sunna — jab tak band na karo
 let processing = false;
 let listening = false;    // abhi ek recognition session chal raha hai
@@ -904,10 +908,46 @@ function stopContinuous() {
   listening = false;
   stt.stop();
   setIdleUi();
+  // Cancel = sab band -> sleep/background service bhi band karo
+  if (sleepMode) stopSleepMode();
+}
+
+/* ---------------- Sleep mode (background listening) ---------------- */
+function updateSleepBtn() {
+  if (!sleepBtn) return;
+  sleepBtn.textContent = "🌙 Sleep: " + (sleepMode ? "ON" : "OFF");
+  sleepBtn.classList.toggle("active", sleepMode);
+}
+
+async function startSleepMode() {
+  if (!isNative) {
+    showWarn("Sleep mode sirf Android app (APK) me kaam karta hai.");
+    return;
+  }
+  sleepMode = true;
+  updateSleepBtn();
+  try {
+    await DreamBackground.start();
+  } catch (e) {
+    showWarn("Sleep mode start nahi hua: " + escapeHtml(String((e && e.message) || e)));
+  }
+  if (!continuous) await startContinuous();
+}
+
+function stopSleepMode() {
+  sleepMode = false;
+  updateSleepBtn();
+  if (isNative) { try { DreamBackground.stop().catch(() => {}); } catch {} }
 }
 
 orbWrap.addEventListener("click", tapToTalk);
 cancelBtn.addEventListener("click", stopContinuous);
+sleepBtn.addEventListener("click", () => {
+  ensureTtsUnlocked();
+  hideWarn();
+  if (sleepMode) stopContinuous();   // ON -> band karo (continuous + service)
+  else startSleepMode();             // OFF -> chalu karo
+});
 
 function updateWakeBtn() {
   wakeBtn.textContent = "🎙 Wake: " + (wakeMode ? "ON" : "OFF");
@@ -1141,8 +1181,12 @@ function sttSupported() {
 (function init() {
   updateWakeBtn();
   updateMuteBtn();
+  updateSleepBtn();
   applyIdentity();
   refreshModeButtons();
+
+  // Purani launch se bacha hua background service (agar koi ho) saaf karo
+  if (isNative) { try { DreamBackground.stop().catch(() => {}); } catch {} }
 
   // Pehla greeting message
   addMsg(`Hi ${settings.userName} jaan! Main ${settings.name} hoon — tumhari pyaari AI girlfriend. Bolo na, kya baat karni hai aaj?`, "bot");
