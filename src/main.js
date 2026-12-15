@@ -4,9 +4,10 @@ import { SpeechRecognition } from "@capacitor-community/speech-recognition";
 import { TextToSpeech } from "@capacitor-community/text-to-speech";
 
 /* ============================================================
-   Nova — AI Voice Assistant
-   Brain   : Google Gemini (key user ke device me store hoti hai)
-   Speech  : native par Capacitor plugins, browser par Web Speech API
+   DREAM — AI Voice Assistant
+   Brain    : Google Gemini (online) + local rule brain (offline)
+   Speech   : native par Capacitor plugins, browser par Web Speech API
+   Branding : Tannu & Tanvi Light Studio
    ============================================================ */
 
 const isNative = Capacitor.isNativePlatform();
@@ -15,9 +16,11 @@ const isNative = Capacitor.isNativePlatform();
 const DEFAULTS = {
   apiKey: "",
   model: "gemini-3.5-flash-lite",
-  wakeWord: "hey nova",
-  name: "Nova",
+  wakeWord: "hey dream",
+  name: "DREAM",        // assistant ka naam (brand)
+  userName: "Durgesh",  // greeting me dikhta hai
   tts: true,
+  mode: "online",       // "online" | "offline"
 };
 
 // Purane (ab band) model naam -> naye working model par migrate kar do
@@ -28,34 +31,54 @@ let settings = loadSettings();
 function loadSettings() {
   let s;
   try {
-    s = { ...DEFAULTS, ...JSON.parse(localStorage.getItem("nova.settings") || "{}") };
+    s = { ...DEFAULTS, ...JSON.parse(localStorage.getItem("dream.settings") || "{}") };
   } catch {
     s = { ...DEFAULTS };
   }
+  // Purani Nova settings migrate karo (agar mile)
+  try {
+    const old = JSON.parse(localStorage.getItem("nova.settings") || "null");
+    if (old) {
+      if (old.apiKey && !s.apiKey) s.apiKey = old.apiKey;
+      if (old.tts != null) s.tts = old.tts;
+    }
+  } catch {}
   if (LEGACY_MODELS.includes(s.model)) s.model = DEFAULTS.model;
+  if (!s.wakeWord || /^hey\s+nova$/i.test(s.wakeWord)) s.wakeWord = DEFAULTS.wakeWord;
+  if (!s.name || /^nova$/i.test(s.name)) s.name = DEFAULTS.name;
+  if (!s.userName) s.userName = DEFAULTS.userName;
+  if (s.mode !== "offline") s.mode = "online";
   return s;
 }
 function persistSettings() {
-  localStorage.setItem("nova.settings", JSON.stringify(settings));
+  localStorage.setItem("dream.settings", JSON.stringify(settings));
 }
 
 /* ---------------- DOM ---------------- */
 const $ = (id) => document.getElementById(id);
 const orb = $("orb");
 const orbWrap = $("orbWrap");
+const orbLabel = $("orbLabel");
 const statusEl = $("status");
 const chat = $("chat");
+const wave = $("wave");
+const cancelBtn = $("cancelBtn");
+const pillDot = $("pillDot");
+const pillText = $("pillText");
+const greetName = $("greetName");
 const wakeBtn = $("wakeBtn");
 const muteBtn = $("muteBtn");
+const onlineBtn = $("onlineBtn");
+const offlineBtn = $("offlineBtn");
+const phoneBtn = $("phoneBtn");
 const settingsBtn = $("settingsBtn");
-const stateDot = $("stateDot");
 const warnEl = $("warn");
-const footerEl = $("footer");
+const phoneModal = $("phoneModal");
 const settingsModal = $("settingsModal");
+const userNameInput = $("userNameInput");
 const apiKeyInput = $("apiKeyInput");
 const modelInput = $("modelInput");
 const wakeInput = $("wakeInput");
-const nameInput = $("nameInput");
 const ttsInput = $("ttsInput");
 const testBtn = $("testBtn");
 const loadModelsBtn = $("loadModelsBtn");
@@ -67,7 +90,7 @@ let processing = false;
 let listening = false;
 let restartTimer = null;
 let audioUnlocked = false;
-let history = []; // Gemini conversation: [{ role:'user'|'model', content }]
+let history = []; // conversation: [{ role:'user'|'model', content }]
 
 /* ============================================================
    UI helpers
@@ -77,7 +100,13 @@ function setOrbState(cls) {
   orb.className = "orb " + cls;
   orbWrap.classList.toggle("listening", cls === "thinking");
 }
-function setDot(cls) { stateDot.className = "dot " + cls; }
+function setPill(kind, text) {
+  // kind: "ready" (green) | "busy" (blue) | "off" (grey)
+  pillDot.className = "pill-dot " + (kind === "busy" ? "busy" : kind === "off" ? "off" : "");
+  pillText.textContent = text;
+}
+function showWave(on) { wave.classList.toggle("on", !!on); }
+function showCancel(on) { cancelBtn.classList.toggle("on", !!on); }
 function escapeHtml(s) {
   return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 }
@@ -97,25 +126,42 @@ function addMsg(text, who, id) {
 function showWarn(msg) { warnEl.innerHTML = msg; warnEl.style.display = "block"; }
 function hideWarn() { warnEl.style.display = "none"; }
 
+function modeLabel() {
+  if (!navigator.onLine) return "Offline Mode";
+  return settings.mode === "offline" ? "Offline Mode" : "Online Mode";
+}
+
 function setWaitingUi() {
   setOrbState("idle");
-  setDot("off");
-  setStatus('Bolo <strong>"' + settings.wakeWord + '"</strong> se start karne ke liye');
+  setPill("ready", modeLabel());
+  setStatus('Bolo <strong>"' + escapeHtml(settings.wakeWord) + '"</strong> se start karne ke liye');
 }
 function setIdleUi() {
   setOrbState("idle");
-  setDot("off");
-  setStatus("Start karne ke liye orb par tap karein");
+  setPill(navigator.onLine ? "ready" : "off", modeLabel());
+  setStatus("Start karne ke liye tap karein");
+  showWave(false);
+  showCancel(false);
 }
 function setListeningUi() {
   setOrbState("thinking");
-  setDot("thinking");
+  setPill("busy", "Listening…");
   setStatus("<strong>Sunn raha hoon…</strong> boliye");
+  showWave(true);
+  showCancel(true);
 }
 function setThinkingUi() {
   setOrbState("thinking");
-  setDot("thinking");
+  setPill("busy", "Thinking…");
   setStatus("Soch raha hoon…");
+  showWave(false);
+  showCancel(false);
+}
+
+function refreshModeButtons() {
+  onlineBtn.classList.toggle("active", settings.mode === "online");
+  offlineBtn.classList.toggle("active", settings.mode === "offline");
+  if (!listening && !processing) setPill(navigator.onLine ? "ready" : "off", modeLabel());
 }
 
 /* ============================================================
@@ -236,11 +282,11 @@ function ensureTtsUnlocked() {
 }
 
 function speak(text, cb) {
-  const done = () => { setOrbState("idle"); setDot("off"); cb && cb(); };
+  const done = () => { setOrbState("idle"); cb && cb(); };
   if (!settings.tts) { cb && cb(); return; }
 
   if (isNative) {
-    setOrbState("speaking"); setDot("on"); setStatus("Bol raha hoon…");
+    setOrbState("speaking"); setPill("busy", "Speaking…"); setStatus("Bol raha hoon…");
     TextToSpeech.stop()
       .catch(() => {})
       .then(() => TextToSpeech.speak({ text, lang: "en-IN", rate: 1.0, pitch: 1.0, volume: 1.0 }))
@@ -260,14 +306,14 @@ function speak(text, cb) {
     voices.find((x) => /female|zira|samantha|google uk english female|google हिन्दी/i.test(x.name)) ||
     voices.find((x) => x.lang.startsWith("en")) || null;
   if (v) u.voice = v;
-  u.onstart = () => { setOrbState("speaking"); setDot("on"); setStatus("Bol raha hoon…"); };
+  u.onstart = () => { setOrbState("speaking"); setPill("busy", "Speaking…"); setStatus("Bol raha hoon…"); };
   u.onend = done;
   u.onerror = done;
   window.speechSynthesis.speak(u);
 }
 
 /* ============================================================
-   Gemini brain
+   Gemini brain (online mode)
    ============================================================ */
 const GEMINI_FALLBACKS = ["gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-3.5-pro", "gemini-2.5-flash", "gemini-2.0-flash"];
 
@@ -287,7 +333,8 @@ async function geminiCallOnce(cfg, userText, historyArr) {
   const now = new Date();
   const nowStr = now.toLocaleString("en-IN", { weekday: "long", day: "numeric", month: "long", year: "numeric", hour: "2-digit", minute: "2-digit" });
   const system =
-    `You are ${settings.name}, a friendly and witty AI voice assistant. ` +
+    `You are ${settings.name}, a friendly and witty AI voice assistant created by Tannu & Tanvi Light Studio. ` +
+    `The user's name is ${settings.userName}. ` +
     `Reply in natural Hinglish (Roman-script Hindi mixed with English), warm and conversational. ` +
     `Keep replies SHORT (1-3 sentences) because they are read aloud by a text-to-speech voice. ` +
     `No markdown, no emojis, no bullet points, no asterisks. ` +
@@ -348,8 +395,15 @@ async function listModels(apiKey) {
     .map((m) => m.name.replace(/^models\//, ""));
 }
 
+/* ============================================================
+   Reply router: online (Gemini) ya offline (local brain)
+   ============================================================ */
+function wantOffline() {
+  return settings.mode === "offline" || !navigator.onLine;
+}
+
 async function getReply(text) {
-  if (settings.apiKey) {
+  if (!wantOffline() && settings.apiKey) {
     try {
       const r = await geminiCall(settings, text, history);
       history.push({ role: "user", content: text });
@@ -361,14 +415,14 @@ async function getReply(text) {
       if (/API key|permission|API_KEY|not valid/i.test(e.message)) {
         showWarn("Gemini key galat lag rahi hai. ⚙️ Settings me sahi key daalein. (" + escapeHtml(e.message) + ")");
       }
-      return ruleReply(text);
+      return localReply(text);
     }
   }
-  return ruleReply(text);
+  return localReply(text);
 }
 
-/* ---------------- Rule-based fallback brain ---------------- */
-function ruleReply(raw) {
+/* ---------------- Offline rule-based brain ---------------- */
+function localReply(raw) {
   const q = raw.toLowerCase().trim();
   const has = (...words) => words.some((w) => q.includes(w));
 
@@ -376,15 +430,17 @@ function ruleReply(raw) {
     const t = new Date().toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" });
     return `Abhi ${t} baj rahe hain.`;
   }
-  if (has("date", "aaj kaunsi", "tareekh", "tarikh")) {
+  if (has("date", "aaj kaunsi", "tareekh", "tarikh", "aaj kya din")) {
     const d = new Date().toLocaleDateString("en-IN", { weekday: "long", day: "numeric", month: "long", year: "numeric" });
     return `Aaj ${d} hai.`;
   }
-  if (has("hello", "hey", "namaste", "salaam")) return "Hello! Bataiye, main aapki kya madad kar sakta hoon?";
+  if (has("hello", "hey", "namaste", "salaam", "hi ")) return `Hello ${settings.userName}! Bataiye, main kya madad kar sakta hoon?`;
   if (has("kaise ho", "kya haal", "how are you")) return "Main bilkul mast hoon! Aap kaise hain?";
-  if (has("your name", "tumhara naam", "tera naam", "kaun ho", "who are you")) return `Main ${settings.name} hoon, aapka personal AI voice assistant.`;
+  if (has("your name", "tumhara naam", "tera naam", "kaun ho", "who are you")) return `Main ${settings.name} hoon, aapka personal AI assistant, Tannu & Tanvi Light Studio se.`;
   if (has("thank", "shukriya", "dhanyavad")) return "Aapka swagat hai!";
   if (has("bye", "alvida", "goodbye")) return "Bye! Baad me phir milte hain.";
+  if (has("good morning", "subah")) return `Good morning ${settings.userName}! Din shubh ho.`;
+  if (has("good night", "shubh ratri")) return "Good night! Meethe sapne.";
 
   if (has("joke", "chutkula", "hasao", "funny")) {
     const jokes = [
@@ -398,7 +454,9 @@ function ruleReply(raw) {
   const math = solveMath(q);
   if (math !== null) return math;
 
-  const openMatch = q.match(/(?:open|kholo|khol|launch|start)\s+([a-z0-9\u0900-\u097F .]+)/i);
+  if (has("battery", "charge")) return "Battery ki jankari ke liye notification bar dekhein — main abhi offline mode me hoon.";
+
+  const openMatch = q.match(/(?:open|kholo|khol|launch|start|chala)\s+([a-z0-9\u0900-\u097F .]+)/i);
   if (openMatch) {
     const target = openMatch[1].trim();
     const sites = {
@@ -410,21 +468,21 @@ function ruleReply(raw) {
     };
     const key = Object.keys(sites).find((k) => target.includes(k));
     const url = key ? sites[key] : "https://www.google.com/search?q=" + encodeURIComponent(target);
-    window.open(url, "_blank");
+    openUrl(url);
     return `${target} khol raha hoon…`;
   }
 
   const searchMatch = q.match(/(?:search|dhundo|google)\s+(?:karo|kar|for)?\s*(.+)/i);
   if (searchMatch) {
-    window.open("https://www.google.com/search?q=" + encodeURIComponent(searchMatch[1]), "_blank");
+    openUrl("https://www.google.com/search?q=" + encodeURIComponent(searchMatch[1]));
     return `"${searchMatch[1]}" Google par search kar raha hoon…`;
   }
 
   if (has("help", "madad", "kya kar sakte", "features")) {
-    return "Main time aur date bata sakta hoon, calculation kar sakta hoon, joke suna sakta hoon, website khol sakta hoon. Gemini key add karne par main aur smart ho jaata hoon.";
+    return "Offline mode me main time aur date bata sakta hoon, calculation kar sakta hoon, joke suna sakta hoon, aur website khol sakta hoon. Online AI on karne par main aur smart ho jaata hoon.";
   }
 
-  return "Yeh main theek se samajh nahi paaya. Gemini API key add karein to main kuch bhi samajh sakta hoon. Ya aise bolein: time kya hua, 234 plus 56, joke sunao, open youtube.";
+  return "Yeh main theek se samajh nahi paaya. " + (settings.apiKey ? "Online AI try karein." : "Gemini key add karein to main kuch bhi samajh sakta hoon.") + " Ya bolein: time kya hua, 234 plus 56, joke sunao, aapka naam kya hai.";
 }
 
 function solveMath(q) {
@@ -447,11 +505,17 @@ function solveMath(q) {
   return `${a} ${opWord} ${b} = ${Math.round(res * 1000) / 1000}`;
 }
 
+/* ---------------- External link helper ---------------- */
+function openUrl(url) {
+  try { window.open(url, "_blank", "noopener"); }
+  catch { try { location.href = url; } catch {} }
+}
+
 /* ============================================================
    Main conversation flow
    ============================================================ */
 function wakeWordVariants() {
-  const w = (settings.wakeWord || "hey nova").toLowerCase().trim();
+  const w = (settings.wakeWord || "hey dream").toLowerCase().trim();
   const set = new Set([w]);
   set.add(w.replace(/\s+/g, " "));
   set.add(w.replace("hey", "hay"));
@@ -553,12 +617,19 @@ function tapToTalk() {
   if (processing) return;
   ensureTtsUnlocked();
   hideWarn();
-  if (listening) { stt.stop(); listening = false; setIdleUi(); return; }
+  if (listening) { stopListening(); return; }
   if ("speechSynthesis" in window) window.speechSynthesis.cancel();
   startListen();
 }
+function stopListening() {
+  clearTimeout(restartTimer);
+  stt.stop();
+  listening = false;
+  setIdleUi();
+}
 
 orbWrap.addEventListener("click", tapToTalk);
+cancelBtn.addEventListener("click", stopListening);
 
 function updateWakeBtn() {
   wakeBtn.textContent = "🎙 Wake: " + (wakeMode ? "ON" : "OFF");
@@ -604,8 +675,47 @@ muteBtn.addEventListener("click", () => {
   updateMuteBtn();
 });
 
+/* ---- Mode buttons ---- */
+onlineBtn.addEventListener("click", () => {
+  settings.mode = "online";
+  persistSettings();
+  refreshModeButtons();
+  addMsg(settings.apiKey
+    ? "Online AI on kar diya — ab main Gemini se smart jawab dunga."
+    : "Online AI on hai, lekin Gemini key add nahi ki. ⚙️ Settings me key daalein, warna offline brain hi chalega.", "bot");
+});
+offlineBtn.addEventListener("click", () => {
+  settings.mode = "offline";
+  persistSettings();
+  refreshModeButtons();
+  addMsg("Offline AI active — bina internet ke main local jawab dunga (time, date, calculator, joke, websites).", "bot");
+});
+
+/* ---- Phone Control ---- */
+phoneBtn.addEventListener("click", () => phoneModal.classList.add("open"));
+$("closePhone").addEventListener("click", () => phoneModal.classList.remove("open"));
+phoneModal.addEventListener("click", (e) => { if (e.target === phoneModal) phoneModal.classList.remove("open"); });
+phoneModal.querySelectorAll(".action").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    const act = btn.dataset.act;
+    const num = act === "call" || act === "sms" ? prompt("Number daalein (country code ke saath):") : null;
+    const urls = {
+      youtube: "https://www.youtube.com",
+      google: "https://www.google.com",
+      whatsapp: "https://web.whatsapp.com",
+      maps: "https://maps.google.com",
+      spotify: "https://open.spotify.com",
+      instagram: "https://www.instagram.com",
+    };
+    if (act === "call") { if (num) openUrl("tel:" + encodeURIComponent(num)); }
+    else if (act === "sms") { if (num) openUrl("sms:" + encodeURIComponent(num)); }
+    else openUrl(urls[act]);
+    phoneModal.classList.remove("open");
+  });
+});
+
 document.addEventListener("keydown", (e) => {
-  if (e.code === "Space" && !e.repeat && !settingsModal.classList.contains("open")) {
+  if (e.code === "Space" && !e.repeat && !settingsModal.classList.contains("open") && !phoneModal.classList.contains("open")) {
     e.preventDefault();
     tapToTalk();
   }
@@ -615,10 +725,10 @@ document.addEventListener("keydown", (e) => {
    Settings modal
    ============================================================ */
 function openSettings() {
+  userNameInput.value = settings.userName;
   apiKeyInput.value = settings.apiKey;
   modelInput.value = settings.model;
   wakeInput.value = settings.wakeWord;
-  nameInput.value = settings.name;
   ttsInput.checked = settings.tts;
   testResult.textContent = "";
   testResult.className = "";
@@ -631,14 +741,15 @@ $("closeSettings").addEventListener("click", closeSettings);
 settingsModal.addEventListener("click", (e) => { if (e.target === settingsModal) closeSettings(); });
 
 $("saveSettings").addEventListener("click", () => {
+  settings.userName = userNameInput.value.trim() || "Durgesh";
   settings.apiKey = apiKeyInput.value.trim();
   settings.model = modelInput.value;
-  settings.wakeWord = (wakeInput.value.trim() || "hey nova");
-  settings.name = nameInput.value.trim() || "Nova";
+  settings.wakeWord = (wakeInput.value.trim() || "hey dream");
   settings.tts = ttsInput.checked;
   persistSettings();
   hideWarn();
   updateMuteBtn();
+  applyIdentity();
   if (wakeMode) setWaitingUi(); else setIdleUi();
   closeSettings();
 });
@@ -646,7 +757,7 @@ $("saveSettings").addEventListener("click", () => {
 $("clearBtn").addEventListener("click", () => {
   chat.innerHTML = "";
   history = [];
-  addMsg(settings.apiKey ? "Chat clear ho gayi. Boliye kya help chahiye?" : "Chat clear ho gayi. Gemini key add karne ke liye ⚙️ Settings kholein.", "bot");
+  addMsg("Chat clear ho gayi. Boliye kya help chahiye?", "bot");
 });
 
 testBtn.addEventListener("click", async () => {
@@ -695,6 +806,11 @@ loadModelsBtn.addEventListener("click", async () => {
 /* ============================================================
    Init
    ============================================================ */
+function applyIdentity() {
+  greetName.textContent = settings.userName;
+  orbLabel.innerHTML = 'Tap or Say <strong>“' + escapeHtml(settings.wakeWord) + '”</strong>';
+}
+
 function sttSupported() {
   return isNative || !!(window.SpeechRecognition || window.webkitSpeechRecognition);
 }
@@ -702,19 +818,15 @@ function sttSupported() {
 (function init() {
   updateWakeBtn();
   updateMuteBtn();
-
-  const ww = escapeHtml(settings.wakeWord);
-  footerEl.innerHTML =
-    'Bolo <strong>"' + ww + '"</strong> (Wake ON hone par) &nbsp;•&nbsp; ya orb par tap karein<br />' +
-    'Try: "time kya hua" • "234 plus 56" • "joke sunao" • "open youtube"';
+  applyIdentity();
+  refreshModeButtons();
 
   // Pehla greeting message
-  addMsg(
-    settings.apiKey
-      ? "Hello! Main " + settings.name + " hoon. Boliye kya help chahiye?"
-      : "Hello! Main " + settings.name + " hoon. Behtar jawab ke liye ⚙️ Settings me apni Gemini API key add karein. Abhi simple mode me hoon.",
-    "bot"
-  );
+  addMsg(`Hello ${settings.userName}! Main ${settings.name} hoon, aapka personal AI assistant. Boliye kya help chahiye?`, "bot");
+
+  // Offline / online auto-detect
+  window.addEventListener("online", refreshModeButtons);
+  window.addEventListener("offline", refreshModeButtons);
 
   // Secure context / support warnings
   const secure = location.protocol === "https:" || location.hostname === "localhost" || location.hostname === "127.0.0.1" || isNative;
