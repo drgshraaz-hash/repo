@@ -20,6 +20,9 @@ const DEFAULTS = {
   name: "DREAM",        // assistant ka naam (brand)
   userName: "Durgesh",  // greeting me dikhta hai
   tts: true,
+  voiceIdx: -1,         // native: chuni hui awaaz ka index (-1 = auto best)
+  voiceURI: "",         // browser: chuni hui awaaz ka voiceURI
+  rate: 1.0,            // bolne ki speed
   mode: "online",       // "online" | "offline"
 };
 
@@ -83,6 +86,9 @@ const ttsInput = $("ttsInput");
 const testBtn = $("testBtn");
 const loadModelsBtn = $("loadModelsBtn");
 const testResult = $("testResult");
+const voiceSelect = $("voiceSelect");
+const rateSelect = $("rateSelect");
+const voiceTestBtn = $("voiceTestBtn");
 
 /* ---------------- State ---------------- */
 let wakeMode = false;     // wake word zaroori hai? (chip se toggle)
@@ -148,7 +154,7 @@ function modeLabel() {
 function setWaitingUi() {
   setOrbState("idle");
   setPill("ready", modeLabel());
-  setStatus('Sunn raha hoon… bolein <strong>“' + escapeHtml(settings.wakeWord) + '”</strong>');
+  setStatus('Sun rahi hoon… bolein <strong>“' + escapeHtml(settings.wakeWord) + '”</strong>');
   showWave(false);
   showCancel(true);
 }
@@ -162,14 +168,14 @@ function setIdleUi() {
 function setListeningUi() {
   setOrbState("thinking");
   setPill("busy", "Listening…");
-  setStatus("<strong>Sunn raha hoon…</strong> boliye");
+  setStatus("<strong>Sun rahi hoon…</strong> boliye");
   showWave(true);
   showCancel(true);
 }
 function setThinkingUi() {
   setOrbState("thinking");
   setPill("busy", "Thinking…");
-  setStatus("Soch raha hoon…");
+  setStatus("Soch rahi hoon…");
   showWave(false);
   showCancel(false);
 }
@@ -329,11 +335,20 @@ function speak(text, cb) {
   if (!settings.tts) { cb && cb(); return; }
 
   if (isNative) {
-    setOrbState("speaking"); setPill("busy", "Speaking…"); setStatus("Bol raha hoon…");
+    setOrbState("speaking"); setPill("busy", "Speaking…"); setStatus("Bol rahi hoon…");
+    const base = { text, rate: settings.rate || 1, pitch: 1.06, volume: 1.0 };
+    const idx = Number(settings.voiceIdx);
+    const chosen = idx >= 0 ? nativeVoices[idx] : null;
+    const lang = (chosen && chosen.lang) || "en-IN";
+    const opts = idx >= 0 ? { ...base, lang, voice: idx } : { ...base, lang };
     TextToSpeech.stop()
       .catch(() => {})
-      .then(() => TextToSpeech.speak({ text, lang: "en-IN", rate: 1.0, pitch: 1.0, volume: 1.0 }))
-      .catch((e) => console.warn("TTS error:", e))
+      .then(() => TextToSpeech.speak(opts))
+      // voice/language combo kisi device par fail ho -> safe retry en-IN ke saath
+      .catch(() =>
+        TextToSpeech.speak(idx >= 0 ? { ...base, lang: "en-IN", voice: idx } : { ...base, lang: "en-IN" })
+          .catch((e) => console.warn("TTS error:", e))
+      )
       .finally(done);
     return;
   }
@@ -341,18 +356,78 @@ function speak(text, cb) {
   if (!("speechSynthesis" in window)) { cb && cb(); return; }
   window.speechSynthesis.cancel();
   const u = new SpeechSynthesisUtterance(text);
-  u.lang = "en-IN";
-  u.rate = 1.02;
+  u.rate = settings.rate || 1.02;
   u.pitch = 1.05;
   const voices = window.speechSynthesis.getVoices();
-  const v =
-    voices.find((x) => /female|zira|samantha|google uk english female|google हिन्दी/i.test(x.name)) ||
-    voices.find((x) => x.lang.startsWith("en")) || null;
-  if (v) u.voice = v;
-  u.onstart = () => { setOrbState("speaking"); setPill("busy", "Speaking…"); setStatus("Bol raha hoon…"); };
+  let v = settings.voiceURI ? voices.find((x) => x.voiceURI === settings.voiceURI) : null;
+  if (!v) {
+    v =
+      voices.find((x) => /en-in|hi-in/i.test(x.lang) && /female|swara|kalpana|neerja|heera|google/i.test(x.name)) ||
+      voices.find((x) => /en-in|hi-in/i.test(x.lang)) ||
+      voices.find((x) => x.lang.startsWith("en")) ||
+      null;
+  }
+  if (v) { u.voice = v; u.lang = v.lang; } else { u.lang = "en-IN"; }
+  u.onstart = () => { setOrbState("speaking"); setPill("busy", "Speaking…"); setStatus("Bol rahi hoon…"); };
   u.onend = done;
   u.onerror = done;
   window.speechSynthesis.speak(u);
+}
+
+/* ============================================================
+   Voice picker — phone ki available awaazein load karke chunne dena
+   ============================================================ */
+let nativeVoices = [];   // [{ name, lang }] — index == speak() ka voice index
+
+function voiceLabel(v) { return (v.name || "Voice") + " · " + (v.lang || ""); }
+
+async function loadVoices() {
+  if (!voiceSelect) return;
+  const prevNative = Number(settings.voiceIdx);
+  const prevUri = settings.voiceURI || "";
+  let items = [];   // { value, label, lang }
+
+  if (isNative) {
+    try {
+      const res = await TextToSpeech.getSupportedVoices();
+      nativeVoices = (res.voices || []).map((v) => ({ name: v.name, lang: v.lang }));
+      nativeVoices.forEach((v, i) => items.push({ value: String(i), label: voiceLabel(v), lang: v.lang || "" }));
+    } catch (e) { console.warn("getSupportedVoices failed", e); }
+  } else if ("speechSynthesis" in window) {
+    let vs = window.speechSynthesis.getVoices();
+    if (!vs.length) {
+      await new Promise((r) => {
+        window.speechSynthesis.onvoiceschanged = () => r();
+        setTimeout(r, 800);
+      });
+      vs = window.speechSynthesis.getVoices();
+    }
+    items = vs.map((v) => ({ value: v.voiceURI, label: voiceLabel(v), lang: v.lang || "" }));
+  }
+
+  // Achhi awaazein (Indian English / Hindi) sabse upar
+  const rank = (l) => {
+    l = (l || "").toLowerCase();
+    if (/^(en-in|hi-in|en-gb)/.test(l)) return 0;
+    if (/^en/.test(l)) return 1;
+    if (/^hi/.test(l)) return 2;
+    return 3;
+  };
+  items.sort((a, b) => rank(a.lang) - rank(b.lang) || a.label.localeCompare(b.label));
+
+  voiceSelect.innerHTML = "";
+  const auto = document.createElement("option");
+  auto.value = isNative ? "-1" : "";
+  auto.textContent = "Auto (best available)";
+  voiceSelect.appendChild(auto);
+  for (const it of items) {
+    const o = document.createElement("option");
+    o.value = it.value;
+    o.textContent = it.label.length > 70 ? it.label.slice(0, 70) + "…" : it.label;
+    voiceSelect.appendChild(o);
+  }
+  const want = isNative ? String(prevNative) : prevUri;
+  if (want && [...voiceSelect.options].some((o) => o.value === want)) voiceSelect.value = want;
 }
 
 /* ============================================================
@@ -467,6 +542,15 @@ function wantOffline() {
 }
 
 async function getReply(text) {
+  // Pehle device/website command try karo — ye online aur offline dono me chalti hai
+  const cmd = runCommand(text);
+  if (cmd !== null) {
+    history.push({ role: "user", content: text });
+    history.push({ role: "model", content: cmd });
+    if (history.length > 20) history = history.slice(-20);
+    return cmd;
+  }
+
   if (!wantOffline() && settings.apiKey) {
     try {
       const r = await geminiCall(settings, text, history);
@@ -521,33 +605,11 @@ function localReply(raw) {
 
   if (has("battery", "charge")) return "Battery ki jankari ke liye notification bar dekhein — main abhi offline mode me hoon.";
 
-  const openMatch = q.match(/(?:open|kholo|khol|launch|start|chala)\s+([a-z0-9\u0900-\u097F .]+)/i);
-  if (openMatch) {
-    const target = openMatch[1].trim();
-    const sites = {
-      youtube: "https://www.youtube.com", google: "https://www.google.com",
-      gmail: "https://mail.google.com", facebook: "https://www.facebook.com",
-      instagram: "https://www.instagram.com", whatsapp: "https://web.whatsapp.com",
-      twitter: "https://twitter.com", spotify: "https://open.spotify.com",
-      github: "https://github.com", maps: "https://maps.google.com",
-    };
-    const key = Object.keys(sites).find((k) => target.includes(k));
-    const url = key ? sites[key] : "https://www.google.com/search?q=" + encodeURIComponent(target);
-    openUrl(url);
-    return `${target} khol raha hoon…`;
-  }
-
-  const searchMatch = q.match(/(?:search|dhundo|google)\s+(?:karo|kar|for)?\s*(.+)/i);
-  if (searchMatch) {
-    openUrl("https://www.google.com/search?q=" + encodeURIComponent(searchMatch[1]));
-    return `"${searchMatch[1]}" Google par search kar raha hoon…`;
-  }
-
   if (has("help", "madad", "kya kar sakte", "features")) {
-    return "Offline mode me main time aur date bata sakta hoon, calculation kar sakta hoon, joke suna sakta hoon, aur website khol sakta hoon. Online AI on karne par main aur smart ho jaata hoon.";
+    return "Main tumhare liye YouTube khol sakti hoon, gaana baja sakti hoon, Google par kuch bhi search kar sakti hoon, aur WhatsApp, Instagram, Maps jaisi apps khol sakti hoon. Time, date aur calculation bhi bata deti hoon. Online AI on karne par main aur bhi smart ho jaati hoon.";
   }
 
-  return "Hmm jaan, yeh main theek se samajh nahi paayi. " + (settings.apiKey ? "Ek baar phir bolo na, ya online AI try karein." : "Gemini key add karo to main tumhari har baat samajh lungi.") + " Ya poochho: time kya hua, 234 plus 56, joke sunao, tumhara naam kya hai.";
+  return "Hmm jaan, yeh main theek se samajh nahi paayi. " + (settings.apiKey ? "Ek baar phir bolo na, ya online AI try karein." : "Gemini key add karo to main tumhari har baat samajh lungi.") + " Ya poochho: time kya hua, 234 plus 56, joke sunao, youtube kholo, gaana bajao.";
 }
 
 function solveMath(q) {
@@ -570,10 +632,115 @@ function solveMath(q) {
   return `${a} ${opWord} ${b} = ${Math.round(res * 1000) / 1000}`;
 }
 
-/* ---------------- External link helper ---------------- */
+/* ---------------- External link helper ----------------
+   Native (Capacitor) me WebView external host dekhte hi Intent.ACTION_VIEW
+   chala deta hai -> YouTube/app/browser khul jaata hai. Isliye native par
+   main-frame navigation (location.href) sabse bharosemand hai. */
 function openUrl(url) {
+  if (isNative) {
+    try { window.location.href = url; return; } catch {}
+  }
   try { window.open(url, "_blank", "noopener"); }
   catch { try { location.href = url; } catch {} }
+}
+
+/* ============================================================
+   Full-access command router
+   "youtube kholo", "gaana bajao", "google par ... search karo" jaisi
+   commands online aur offline dono mode me kaam karti hain.
+   Return: reply string agar command handle hui, warna null.
+   ============================================================ */
+const SITE_URLS = {
+  youtube: "https://www.youtube.com",
+  google: "https://www.google.com",
+  whatsapp: "https://web.whatsapp.com",
+  instagram: "https://www.instagram.com",
+  facebook: "https://www.facebook.com",
+  twitter: "https://twitter.com",
+  spotify: "https://open.spotify.com",
+  gmail: "https://mail.google.com",
+  maps: "https://maps.google.com",
+  github: "https://github.com",
+  flipkart: "https://www.flipkart.com",
+  amazon: "https://www.amazon.in",
+  netflix: "https://www.netflix.com",
+  hotstar: "https://www.hotstar.com",
+  paytm: "https://paytm.com",
+  playstore: "https://play.google.com/store",
+};
+const SITE_ALIASES = {
+  "you tube": "youtube", yt: "youtube",
+  insta: "instagram", ig: "instagram",
+  fb: "facebook",
+  "whats app": "whatsapp", wa: "whatsapp",
+  "g mail": "gmail", mail: "gmail",
+  naksha: "maps", map: "maps",
+  "play store": "playstore",
+};
+// Query se filler/command words hata kar asli term nikaalo
+const CMD_FILLER = /\b(play|bajao|baja|chalao|chala|sunao|lagao|music|gaana|gana|song|sangeet|youtube|you tube|google|whatsapp|instagram|facebook|twitter|spotify|gmail|maps|github|flipkart|amazon|netflix|hotstar|paytm|playstore|play store|please|karo|kar|kijiye|kro|do|de|ke liye|for|me|mein|par|pe|on|open|kholo|khol|launch|start|dekho|search|dhundo|dhoondo|find|khojo|ko|ka|ki|the|word|wala|na|bhai|jaan)\b/gi;
+
+function findSite(q) {
+  for (const k of Object.keys(SITE_URLS)) if (new RegExp("\\b" + k + "\\b", "i").test(q)) return k;
+  for (const [a, k] of Object.entries(SITE_ALIASES)) {
+    if (new RegExp("(^|[^a-z])" + a.replace(/ /g, "\\s+") + "([^a-z]|$)", "i").test(q)) return k;
+  }
+  return null;
+}
+function cleanQuery(raw) { return raw.replace(CMD_FILLER, " ").replace(/\s+/g, " ").trim(); }
+function capSite(s) { return s.charAt(0).toUpperCase() + s.slice(1); }
+
+function runCommand(raw) {
+  const q = raw.toLowerCase().trim();
+  const has = (...w) => w.some((x) => q.includes(x));
+  const action = /(open|khol|launch|chala|chal|baja|play|sunao|dekh|go to|jao|visit|start)/i.test(q);
+  const site = findSite(q);
+
+  // 1) Music / gaana / song
+  if (has("music", "gaana", "gana", "song", "sangeet")) {
+    const term = cleanQuery(raw);
+    openUrl(term
+      ? "https://www.youtube.com/results?search_query=" + encodeURIComponent(term + " song")
+      : "https://music.youtube.com");
+    return term ? `${term} bajaa rahi hoon…` : "Music chala rahi hoon…";
+  }
+
+  // 2) "play <something>" -> YouTube search
+  const pm = raw.match(/^\s*play\s+(.+)/i);
+  if (pm) {
+    const term = cleanQuery(pm[1]);
+    if (term) {
+      openUrl("https://www.youtube.com/results?search_query=" + encodeURIComponent(term));
+      return `YouTube par "${term}" chala rahi hoon…`;
+    }
+  }
+
+  // 3) Known site (+ action ya akela site naam)
+  if (site && (action || q === site || new RegExp("^(hey )?" + site + "$", "i").test(q))) {
+    if (site === "youtube") {
+      const term = cleanQuery(raw);
+      if (term) {
+        openUrl("https://www.youtube.com/results?search_query=" + encodeURIComponent(term));
+        return `YouTube par "${term}" chala rahi hoon…`;
+      }
+    }
+    openUrl(SITE_URLS[site]);
+    return capSite(site) + " khol rahi hoon…";
+  }
+
+  // 4) Web search
+  if (has("search", "dhundo", "dhoondo", "find", "khojo") || (has("google") && /\b(par|pe|on)\b/i.test(q))) {
+    const term = cleanQuery(raw);
+    if (term) {
+      openUrl("https://www.google.com/search?q=" + encodeURIComponent(term));
+      return `Google par "${term}" search kar rahi hoon…`;
+    }
+  }
+
+  // 5) Akela site naam
+  if (site) { openUrl(SITE_URLS[site]); return capSite(site) + " khol rahi hoon…"; }
+
+  return null;
 }
 
 /* ============================================================
@@ -842,9 +1009,11 @@ function openSettings() {
   modelInput.value = settings.model;
   wakeInput.value = settings.wakeWord;
   ttsInput.checked = settings.tts;
+  rateSelect.value = String(settings.rate);
   testResult.textContent = "";
   testResult.className = "";
   settingsModal.classList.add("open");
+  loadVoices();   // phone ki available awaazein load karo (async)
 }
 function closeSettings() { settingsModal.classList.remove("open"); }
 
@@ -858,6 +1027,10 @@ $("saveSettings").addEventListener("click", () => {
   settings.model = modelInput.value;
   settings.wakeWord = (wakeInput.value.trim() || "hey dream");
   settings.tts = ttsInput.checked;
+  settings.rate = parseFloat(rateSelect.value) || 1;
+  if (isNative) settings.voiceIdx = parseInt(voiceSelect.value, 10);
+  else settings.voiceURI = voiceSelect.value || "";
+  if (isNaN(settings.voiceIdx)) settings.voiceIdx = -1;
   persistSettings();
   hideWarn();
   updateMuteBtn();
@@ -929,6 +1102,27 @@ $("micTestBtn").addEventListener("click", async () => {
     onPartial: (t) => { if (!done) testResult.textContent = "…" + t; },
     onEnd: () => finish("✕ Kuch sunai nahi diya — dobara try karein", "err"),
     onError: (e) => finish("✕ " + String((e && (e.error || e.message)) || e), "err"),
+  });
+});
+
+/* ---- Voice test: chuni hui awaaz me ek line sunao ---- */
+voiceTestBtn.addEventListener("click", () => {
+  // Dropdown ki current choice turant apply karo (save ka intezaar na karo)
+  if (isNative) {
+    const v = parseInt(voiceSelect.value, 10);
+    settings.voiceIdx = isNaN(v) ? -1 : v;
+  } else {
+    settings.voiceURI = voiceSelect.value || "";
+  }
+  const prevTts = settings.tts;
+  settings.tts = true;   // test ke waqt hamesha bolo
+  testResult.textContent = "🔊 Sun rahi hoon…";
+  testResult.className = "";
+  if (!isNative && "speechSynthesis" in window) window.speechSynthesis.cancel();
+  speak("Hi jaan! Main DREAM hoon. Meri awaaz kaisi lagi? Batao na.", () => {
+    settings.tts = prevTts;
+    testResult.textContent = "✓ Voice test ho gaya";
+    testResult.className = "ok";
   });
 });
 

@@ -152,10 +152,28 @@
             <input type="checkbox" id="ttsInput" checked />
           </label>
 
+          <label class="field">
+            <span>Awaaz (Voice) chunein</span>
+            <select id="voiceSelect">
+              <option value="-1">Auto (best available)</option>
+            </select>
+            <small>Settings kholte hi aapke phone ki saari awaazein load ho jaati hain. Achhi female awaaz chunein.</small>
+          </label>
+
+          <label class="field">
+            <span>Awaaz ki speed</span>
+            <select id="rateSelect">
+              <option value="0.85">Dheemi (Slow)</option>
+              <option value="1" selected>Normal</option>
+              <option value="1.15">Tez (Fast)</option>
+            </select>
+          </label>
+
           <div class="test-box">
             <button class="btn-secondary" id="loadModelsBtn">🔄 Models load</button>
             <button class="btn-secondary" id="testBtn">🔌 Test karein</button>
             <button class="btn-secondary" id="micTestBtn">🎤 Mic test</button>
+            <button class="btn-secondary" id="voiceTestBtn">🔊 Voice test</button>
           </div>
           <span id="testResult"></span>
         </div>
