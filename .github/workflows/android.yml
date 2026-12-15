@@ -5,6 +5,9 @@ on:
     branches: [ main, master ]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build-apk:
     name: Build debug APK
@@ -53,3 +56,12 @@ jobs:
           name: nova-debug-apk
           path: android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
+
+      - name: Publish APK to Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ github.run_number }}
+          name: "Nova APK v${{ github.run_number }}"
+          body: "Automatic build (commit ${{ github.sha }})"
+          files: android/app/build/outputs/apk/debug/app-debug.apk
+          make_latest: true
