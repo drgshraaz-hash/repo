@@ -1,12 +1,11 @@
 import "./style.css";
 import { Capacitor, registerPlugin } from "@capacitor/core";
-import { SpeechRecognition } from "@capacitor-community/speech-recognition";
 import { TextToSpeech } from "@capacitor-community/text-to-speech";
 
 /* ============================================================
    DREAM — AI Voice Assistant
    Brain    : Google Gemini (online) + local rule brain (offline)
-   Speech   : native par Capacitor plugins, browser par Web Speech API
+   Speech   : native par apna DreamSpeech plugin, browser par Web Speech API
    Branding : Tannu & Tanvi Light Studio
    ============================================================ */
 
@@ -16,6 +15,7 @@ const DreamBackground = isNative ? registerPlugin("DreamBackground") : null;
 const DreamTorch = isNative ? registerPlugin("DreamTorch") : null;   // flashlight
 const DreamPhone = isNative ? registerPlugin("DreamPhone") : null;   // naam se call
 const DreamControl = isNative ? registerPlugin("DreamControl") : null; // phone control (chrome/settings/apps)
+const DreamSpeech = isNative ? registerPlugin("DreamSpeech") : null;   // lambe sun-ne wala speech recognition
 
 /* ---------------- Memory (DREAM ka brain) ----------------
    Sari yaadein phone me (localStorage) save hoti hain, taaki app band
@@ -139,7 +139,7 @@ const memList = $("memList");
 const memClearBtn = $("memClearBtn");
 
 /* ---------------- State ---------------- */
-let wakeMode = false;     // wake word zaroori hai? (chip se toggle)
+let wakeMode = true;      // wake word zaroori hai? (default ON — warna background baaton par apne aap react karta hai)
 let sleepMode = false;    // sleep/background me sunte rehna (foreground service)
 let continuous = false;   // lagataar sunna — jab tak band na karo
 let processing = false;
@@ -259,46 +259,52 @@ const stt = (() => {
   let nativeLastPartial = "";
   let nativeFinalizeTimer = null;
 
-  // Native plugin text ko partial events me stream karta hai. Jab ~1.2s tak
-  // koi naya text na aaye to maan lete hain ki boli hui baat khatam ho gayi,
-  // aur wahi text final answer bana dete hain. (Kuch devices par final
-  // promise khaali aata hai, isliye event-based route zyada bharosemand hai.)
+  // Native (DreamSpeech) text ko partial events me stream karta hai. Engine
+  // khud silence ke baad "finalResults" bhejta hai; security ke liye hum ek
+  // fallback timer bhi rakhte hain — lamba (3.5s) taaki baat beech me na kate.
+  function nativeFinalize(text) {
+    const s = cur;
+    if (!s) return;
+    cur = null;                       // ek hi session sirf ek baar finalize ho
+    clearTimeout(nativeFinalizeTimer);
+    nativeLastPartial = "";
+    try { DreamSpeech.stop(); } catch {}
+    s.onFinal && s.onFinal((text || "").trim());
+  }
+
   function nativeFinalizeSoon(delay) {
     clearTimeout(nativeFinalizeTimer);
-    nativeFinalizeTimer = setTimeout(() => {
-      const s = cur;
-      if (!s) return;
-      cur = null;                       // ek hi session sirf ek baar finalize ho
-      const t = (nativeLastPartial || "").trim();
-      nativeLastPartial = "";
-      try { SpeechRecognition.stop(); } catch {}
-      s.onFinal && s.onFinal(t);
-    }, delay);
+    nativeFinalizeTimer = setTimeout(() => nativeFinalize(nativeLastPartial), delay);
   }
 
   async function bindNative() {
     if (nativeBound) return;
     nativeBound = true;
     try {
-      await SpeechRecognition.addListener("partialResults", (d) => {
+      await DreamSpeech.addListener("partialResults", (d) => {
         const t = (d.matches && d.matches[0]) || "";
         if (t) {
           nativeLastPartial = t;
-          if (cur) { cur.onPartial && cur.onPartial(t); nativeFinalizeSoon(1200); }
+          if (cur) { cur.onPartial && cur.onPartial(t); nativeFinalizeSoon(3500); }
         }
       });
-      await SpeechRecognition.addListener("listeningState", (d) => {
-        // Mic band hone lage -> thoda intezaar karke final nikaal do
-        if (d && d.status === "stopped" && cur) nativeFinalizeSoon(400);
+      await DreamSpeech.addListener("finalResults", (d) => {
+        // Engine ne decide kiya baat khatam -> turant final. Agar matches khaali
+        // ho to jo partial mila tha wahi use karo.
+        const t = (d.matches && d.matches[0]) || nativeLastPartial || "";
+        nativeFinalize(t);
+      });
+      await DreamSpeech.addListener("speechError", (d) => {
+        if (cur) cur.onError && cur.onError(d);
       });
     } catch (e) {
-      console.warn("native listener bind failed", e);
+      console.warn("DreamSpeech listener bind failed", e);
     }
   }
 
   async function available() {
     if (isNative) {
-      try { return !!(await SpeechRecognition.available()).available; } catch { return false; }
+      try { return !!(await DreamSpeech.available()).available; } catch { return false; }
     }
     return !!web;
   }
@@ -306,8 +312,8 @@ const stt = (() => {
   async function ensurePermission() {
     if (!isNative) return true;
     try {
-      let p = await SpeechRecognition.checkPermissions();
-      if (p.speechRecognition !== "granted") p = await SpeechRecognition.requestPermissions();
+      let p = await DreamSpeech.checkPermissions();
+      if (p.speechRecognition !== "granted") p = await DreamSpeech.requestPermissions();
       return p.speechRecognition === "granted";
     } catch { return true; }
   }
@@ -324,15 +330,9 @@ const stt = (() => {
       nativeLastPartial = "";
       clearTimeout(nativeFinalizeTimer);
       try {
-        // partialResults:true par plugin text ko "partialResults" event me
-        // stream karta hai (sabse reliable route). start() turant khaali resolve
-        // hota hai — usse ignore karte hain; final text event + silence se aata hai.
-        await SpeechRecognition.start({
-          language: "en-IN",
-          maxResults: 1,
-          partialResults: true,
-          popup: false,
-        });
+        // silence: 2500ms -> bolte waqt 2.5 second ki chuppi tak DREAM sunta
+        // rehta hai, isliye baat beech me nahi katti.
+        await DreamSpeech.start({ language: "en-IN", silence: 2500 });
       } catch (e) {
         session.onError && session.onError(e);
       }
@@ -363,7 +363,7 @@ const stt = (() => {
   async function stop() {
     cur = null;
     clearTimeout(nativeFinalizeTimer);
-    if (isNative) { try { await SpeechRecognition.stop(); } catch {} return; }
+    if (isNative) { try { await DreamSpeech.stop(); } catch {} return; }
     if (web) { try { web.stop(); } catch {} }
   }
 
@@ -685,8 +685,19 @@ async function setTorch(enable) {
 }
 
 /* ---------------- Naam se call ---------------- */
-const CALL_FILLER = /\b(call|caal|dial|karo|kar|kijiye|kro|do|de|ko|phone|lagao|laga|lagado|milao|mila|par|pe|on|open|kholo|please|jaan|mujhe|zara|jara|abhi|the|to)\b/gi;
+const CALL_FILLER = /\b(call|caal|dial|karo|kar|karo|kijiye|kro|karna|ki|do|de|dijiye|dena|ko|se|phone|lagao|laga|lagado|lagaye|lagaiye|lagani|milao|mila|milo|connect|ring|par|pe|on|open|kholo|khol|please|plz|jaan|mujhe|mera|meri|zara|jara|abhi|the|to|ek|baat|baat|wo|woh|usko|unko)\b/gi;
 function callName(raw) { return raw.replace(CALL_FILLER, " ").replace(/\s+/g, " ").trim(); }
+
+// "call"/"caal"/"dial" poore shabd ke roop me dhoondho (warna "actually"/"basically"
+// jaise shabd galti se call trigger kar dete hain)
+function isCallIntent(q) {
+  if (/\b(call|caal|dial|ring)\b/i.test(q)) return true;
+  if (/\bphone\b/i.test(q) && /\b(lagao|laga|lagado|lagaye|lagaiye|milao|karo|kar|kro|do|de)\b/i.test(q)) return true;
+  // "Rahul se baat karao" jaisa
+  if (/\b(baat|bat)\b/i.test(q) && /\b(kara|karao|karwa|lagao|laga)\b/i.test(q)) return true;
+  return false;
+}
+
 
 async function makeCall(name) {
   // Agar seedha number bola gaya ("call 98765...") to dialer me daal do
@@ -854,6 +865,24 @@ const APP_PKGS = {
   "play store": "com.android.vending",
   spotify: "com.spotify.music",
   chrome: "com.android.chrome",
+  telegram: "org.telegram.messenger",
+  snapchat: "com.snapchat.android",
+  linkedin: "com.linkedin.android",
+  reddit: "com.reddit.frontpage",
+  pinterest: "com.pinterest",
+  netflix: "com.netflix.mediaclient",
+  hotstar: "in.startv.hotstar",
+  amazon: "in.amazon.mShop.android.shopping",
+  flipkart: "com.flipkart.android",
+  paytm: "net.one97.paytm",
+  phonepe: "com.phonepe.app",
+  gpay: "com.google.android.apps.nbu.paisa.user",
+  uber: "com.ubercab",
+  swiggy: "in.swiggy.android",
+  zomato: "com.application.zomato",
+  truecaller: "com.truecaller",
+  camera: "com.android.camera",
+  gallery: "com.google.android.apps.photos",
 };
 
 // "google.com" ya "instagram" jaisa term -> valid URL
@@ -867,7 +896,13 @@ function toUrl(term) {
 }
 
 async function openInChrome(term) {
-  const url = term.includes("://") ? term : toUrl(term);
+  let url;
+  if (String(term).includes("://")) {
+    url = term;
+  } else {
+    const s = findSite(String(term));
+    url = s && SITE_URLS[s] ? SITE_URLS[s] : toUrl(term);
+  }
   if (!url) return false;
   if (isNative && DreamControl) {
     try { await DreamControl.openInChrome({ url }); return true; }
@@ -1037,6 +1072,18 @@ const SITE_URLS = {
   hotstar: "https://www.hotstar.com",
   paytm: "https://paytm.com",
   playstore: "https://play.google.com/store",
+  telegram: "https://web.telegram.org",
+  snapchat: "https://web.snapchat.com",
+  linkedin: "https://www.linkedin.com",
+  reddit: "https://www.reddit.com",
+  pinterest: "https://www.pinterest.com",
+  wikipedia: "https://www.wikipedia.org",
+  chatgpt: "https://chat.openai.com",
+  uber: "https://m.uber.com",
+  swiggy: "https://www.swiggy.com",
+  zomato: "https://www.zomato.com",
+  phonepe: "https://www.phonepe.com",
+  gpay: "https://pay.google.com",
 };
 const SITE_ALIASES = {
   "you tube": "youtube", yt: "youtube",
@@ -1044,11 +1091,15 @@ const SITE_ALIASES = {
   fb: "facebook",
   "whats app": "whatsapp", wa: "whatsapp",
   "g mail": "gmail", mail: "gmail",
-  naksha: "maps", map: "maps",
+  "google maps": "maps", naksha: "maps", map: "maps",
   "play store": "playstore",
+  "google pay": "gpay",
+  "phone pe": "phonepe",
+  wiki: "wikipedia",
+  "chat gpt": "chatgpt", "open ai": "chatgpt",
 };
 // Query se filler/command words hata kar asli term nikaalo
-const CMD_FILLER = /\b(play|bajao|baja|chalao|chala|sunao|lagao|music|gaana|gana|song|sangeet|youtube|you tube|google|whatsapp|instagram|facebook|twitter|spotify|gmail|maps|github|flipkart|amazon|netflix|hotstar|paytm|playstore|play store|please|karo|kar|kijiye|kro|do|de|ke liye|for|me|mein|par|pe|on|open|kholo|khol|launch|start|dekho|search|dhundo|dhoondo|find|khojo|yeh|ye|this|mujhe|jara|zara|abhi|ko|ka|ki|the|word|wala|na|bhai|jaan)\b/gi;
+const CMD_FILLER = /\b(play|bajao|baja|chalao|chala|sunao|lagao|music|gaana|gana|song|sangeet|youtube|you tube|google|whatsapp|instagram|facebook|twitter|spotify|gmail|maps|github|flipkart|amazon|netflix|hotstar|paytm|playstore|play store|telegram|snapchat|linkedin|reddit|pinterest|wikipedia|chatgpt|uber|swiggy|zomato|phonepe|gpay|app|application|please|karo|kar|kijiye|kro|do|de|ke liye|for|me|mein|par|pe|on|open|kholo|khol|launch|start|dekho|search|dhundo|dhoondo|find|khojo|yeh|ye|this|mujhe|jara|zara|abhi|ko|ka|ki|the|word|wala|na|bhai|jaan)\b/gi;
 
 function findSite(q) {
   for (const k of Object.keys(SITE_URLS)) if (new RegExp("\\b" + k + "\\b", "i").test(q)) return k;
@@ -1059,6 +1110,19 @@ function findSite(q) {
 }
 function cleanQuery(raw) { return raw.replace(CMD_FILLER, " ").replace(/\s+/g, " ").trim(); }
 function capSite(s) { return s.charAt(0).toUpperCase() + s.slice(1); }
+
+// Native par pehle asli app kholne ki koshish (Instagram/Facebook/etc.),
+// app na mile to website khol do. Browser par seedha website.
+function openSiteOrApp(site) {
+  const url = SITE_URLS[site];
+  const pkg = APP_PKGS[site];
+  if (isNative && pkg) {
+    launchApp(pkg).then((ok) => { if (!ok && url) openUrl(url); });
+  } else if (url) {
+    openUrl(url);
+  }
+  return capSite(site) + " khol rahi hoon jaan…";
+}
 
 function runCommand(raw) {
   const q = raw.toLowerCase().trim();
@@ -1081,7 +1145,7 @@ function runCommand(raw) {
   }
 
   // 0b) Naam se call lagao (contact me dhoondh kar)
-  if (has("call", "caal", "dial") || (has("phone") && has("lagao", "laga", "milao", "karo", "kar", "lagado"))) {
+  if (isCallIntent(q)) {
     const nm = callName(raw);
     if (nm) {
       makeCall(nm);
@@ -1091,7 +1155,10 @@ function runCommand(raw) {
 
   // 0c) Chrome / browser me website kholo
   if (has("chrome", "browser", "brauzar")) {
-    const term = cleanQuery(raw);
+    const term = cleanQuery(raw)
+      .replace(/\b(chrome|browser|brauzar)\b/gi, " ")
+      .replace(/\b(me|mein|par|pe|ko)\b/gi, " ")
+      .replace(/\s+/g, " ").trim();
     if (term) { openInChrome(term); return `Chrome me "${term}" khol rahi hoon jaan…`; }
     openInChrome("https://www.google.com");
     return "Chrome khol rahi hoon jaan…";
@@ -1146,8 +1213,7 @@ function runCommand(raw) {
       const term = cleanQuery(raw);
       if (term) { playMusic(term); return `"${term}" baja rahi hoon…`; }
     }
-    openUrl(SITE_URLS[site]);
-    return capSite(site) + " khol rahi hoon…";
+    return openSiteOrApp(site);
   }
 
   // 5) Web search
@@ -1160,7 +1226,7 @@ function runCommand(raw) {
   }
 
   // 6) Akela site naam
-  if (site) { openUrl(SITE_URLS[site]); return capSite(site) + " khol rahi hoon…"; }
+  if (site) { return openSiteOrApp(site); }
 
   return null;
 }
@@ -1237,11 +1303,11 @@ function listenOnce() {
     onError: settle((e) => handleSessionError(e)),
   });
 
-  // Safety net: agar recognition 10s tak kuch na de to dobara shuru karo
+  // Safety net: agar recognition 20s tak kuch na de to dobara shuru karo
   clearTimeout(sessionWatchdog);
   sessionWatchdog = setTimeout(() => {
     if (gen === listenGen && listening) { listening = false; handleSessionEnd(); }
-  }, 10000);
+  }, 20000);
 }
 
 function handleFinal(text) {
